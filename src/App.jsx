@@ -593,7 +593,7 @@ function CompleteWorkoutModal({ meta, dayId, exercises, logs, onClose }) {
   );
 }
 
-function WorkoutView({ onBack, onAnalytics, logs, onLog, theme, toggleTheme }) {
+function WorkoutView({ onBack, onAnalytics, onSettings, logs, onLog, theme, toggleTheme, cycle }) {
   const [weekIdx, setWeekIdx] = useState(() => {
     const saved = parseInt(localStorage.getItem("pb_weekIdx"));
     return isNaN(saved) ? 0 : Math.min(saved, PROGRAM.weeks.length - 1);
@@ -618,7 +618,9 @@ function WorkoutView({ onBack, onAnalytics, logs, onLog, theme, toggleTheme }) {
   const week = PROGRAM.weeks[weekIdx];
   const weekDays = getWeekDays(weekIdx);
   const day = weekDays[daySlot];
-  const dayId = `${day.id}_w${weekIdx}`;
+  // Cycle 1 keeps the original, unprefixed key format for backward compatibility;
+  // later cycles get a prefix so their keys never collide with earlier cycles.
+  const dayId = cycle > 1 ? `c${cycle}_${day.id}_w${weekIdx}` : `${day.id}_w${weekIdx}`;
 
   const pool = getFullPool(customExercises);
   const daySwaps = swaps[dayId] || {};
@@ -657,6 +659,9 @@ function WorkoutView({ onBack, onAnalytics, logs, onLog, theme, toggleTheme }) {
         </button>
         <button onClick={onAnalytics} style={{ padding: "8px 10px", borderRadius: 10, border: "0.5px solid var(--border)", background: "transparent", cursor: "pointer", fontSize: 16, lineHeight: 1 }} title="Analytics">
           📊
+        </button>
+        <button onClick={onSettings} style={{ padding: "8px 10px", borderRadius: 10, border: "0.5px solid var(--border)", background: "transparent", cursor: "pointer", fontSize: 16, lineHeight: 1 }} title="Program settings">
+          ⚙️
         </button>
       </div>
 
@@ -742,10 +747,11 @@ function WorkoutView({ onBack, onAnalytics, logs, onLog, theme, toggleTheme }) {
   );
 }
 
-function AnalyticsView({ onBack, logs }) {
+function AnalyticsView({ onBack, logs, cycle = 1, heading = "Analytics" }) {
   const lifts = ["squat", "bench", "deadlift"];
   const labels = { squat: "Squat", bench: "Bench", deadlift: "Deadlift" };
   const colors = { squat: "#378ADD", bench: "#D85A30", deadlift: "#1D9E75" };
+  const prefix = cycle > 1 ? `c${cycle}_` : "";
 
   const chartData = PROGRAM.weeks.map((_, wi) => {
     const row = { week: `W${wi + 1}` };
@@ -756,7 +762,7 @@ function AnalyticsView({ onBack, logs }) {
         if (!ex) return;
         ["heavy", "work"].forEach(type => {
           for (let i = 0; i < 10; i++) {
-            const val = logs[`${day.id}_w${wi}_${ex.id}_${type}_${i}`];
+            const val = logs[`${prefix}${day.id}_w${wi}_${ex.id}_${type}_${i}`];
             if (val?.weight) {
               const w = parseFloat(val.weight);
               if (!best || w > best) best = w;
@@ -784,7 +790,7 @@ function AnalyticsView({ onBack, logs }) {
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: "1.5rem" }}>
         <button onClick={onBack} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-secondary)", fontSize: 22 }}>←</button>
-        <div style={{ fontWeight: 500, fontSize: 18, color: "var(--text-primary)" }}>Analytics</div>
+        <div style={{ fontWeight: 500, fontSize: 18, color: "var(--text-primary)" }}>{heading}</div>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 10, marginBottom: "1.5rem" }}>
@@ -825,6 +831,135 @@ function AnalyticsView({ onBack, logs }) {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+function SettingsView({ cycle, onBack, onStartNewCycle, onHistory }) {
+  const [confirming, setConfirming] = useState(false);
+
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: "1.5rem" }}>
+        <button onClick={onBack} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-secondary)", fontSize: 22 }}>←</button>
+        <div style={{ fontWeight: 500, fontSize: 18, color: "var(--text-primary)" }}>Program</div>
+      </div>
+
+      <div style={{ background: "var(--bg-secondary)", borderRadius: 12, padding: "0.875rem 1rem", marginBottom: "1.5rem" }}>
+        <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>Current cycle</div>
+        <div style={{ fontSize: 20, fontWeight: 500, color: "var(--text-primary)", marginTop: 2 }}>Cycle {cycle}</div>
+      </div>
+
+      <button onClick={() => setConfirming(true)}
+        style={{ width: "100%", padding: "14px 0", borderRadius: 12, border: "none", background: "#D85A30", color: "#fff", fontSize: 15, fontWeight: 500, cursor: "pointer", marginBottom: "0.5rem" }}>
+        Start New Cycle
+      </button>
+      <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: "2rem" }}>
+        Resets the program back to Week 1 with blank numbers. Cycle {cycle}'s logged sets are kept, not deleted.
+      </div>
+
+      <button onClick={onHistory} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-tertiary)", fontSize: 13, padding: 0 }}>
+        Past cycles →
+      </button>
+
+      {confirming && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "1rem" }}>
+          <div style={{ background: "var(--bg-primary)", borderRadius: 16, padding: "1.25rem", width: "100%", maxWidth: 360, border: "0.5px solid var(--border)" }}>
+            <div style={{ fontWeight: 500, fontSize: 16, color: "var(--text-primary)", marginBottom: 8 }}>Start Cycle {cycle + 1}?</div>
+            <div style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 16, lineHeight: 1.5 }}>
+              You'll start back at Week 1 with empty weights. All of Cycle {cycle}'s logged sets stay saved under Past Cycles.
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button onClick={() => setConfirming(false)}
+                style={{ flex: 1, padding: "11px 0", borderRadius: 10, border: "0.5px solid var(--border)", background: "transparent", cursor: "pointer", fontSize: 14, color: "var(--text-primary)" }}>
+                Cancel
+              </button>
+              <button onClick={() => { setConfirming(false); onStartNewCycle(); }}
+                style={{ flex: 1, padding: "11px 0", borderRadius: 10, border: "none", background: "#D85A30", cursor: "pointer", fontSize: 14, color: "#fff", fontWeight: 500 }}>
+                Start new cycle
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HistoryView({ currentCycle, onBack }) {
+  const [cycles, setCycles] = useState(null); // null = loading
+  const [selected, setSelected] = useState(null);
+  const [selectedLogs, setSelectedLogs] = useState(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const rows = await sb(`workout_logs?select=cycle,logged_at&cycle=neq.${currentCycle}&order=logged_at.asc`, { method: "GET" });
+        const byCycle = {};
+        (rows || []).forEach(r => {
+          if (!byCycle[r.cycle]) byCycle[r.cycle] = { cycle: r.cycle, first: r.logged_at, last: r.logged_at, count: 0 };
+          byCycle[r.cycle].count++;
+          if (r.logged_at < byCycle[r.cycle].first) byCycle[r.cycle].first = r.logged_at;
+          if (r.logged_at > byCycle[r.cycle].last) byCycle[r.cycle].last = r.logged_at;
+        });
+        setCycles(Object.values(byCycle).sort((a, b) => b.cycle - a.cycle));
+      } catch (e) { console.error(e); setCycles([]); }
+    })();
+  }, [currentCycle]);
+
+  const openCycle = async (c) => {
+    setSelected(c);
+    setSelectedLogs(null);
+    try {
+      const data = await sb(`workout_logs?select=log_key,weight,reps&cycle=eq.${c}`, { method: "GET" });
+      const parsed = {};
+      (data || []).forEach(r => { parsed[r.log_key] = { weight: r.weight, reps: r.reps }; });
+      setSelectedLogs(parsed);
+    } catch (e) { console.error(e); setSelectedLogs({}); }
+  };
+
+  const fmtDate = (iso) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+  if (selected) {
+    if (!selectedLogs) {
+      return (
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: "1.5rem" }}>
+            <button onClick={() => setSelected(null)} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-secondary)", fontSize: 22 }}>←</button>
+            <div style={{ fontWeight: 500, fontSize: 18, color: "var(--text-primary)" }}>Cycle {selected}</div>
+          </div>
+          <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>Loading…</div>
+        </div>
+      );
+    }
+    return (
+      <AnalyticsView logs={selectedLogs} cycle={selected} heading={`Cycle ${selected}`}
+        onBack={() => { setSelected(null); setSelectedLogs(null); }} />
+    );
+  }
+
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: "1.5rem" }}>
+        <button onClick={onBack} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-secondary)", fontSize: 22 }}>←</button>
+        <div style={{ fontWeight: 500, fontSize: 18, color: "var(--text-primary)" }}>Past Cycles</div>
+      </div>
+
+      {cycles === null && <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>Loading…</div>}
+      {cycles && cycles.length === 0 && <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>No past cycles yet.</div>}
+
+      {cycles && cycles.map(c => (
+        <button key={c.cycle} onClick={() => openCycle(c.cycle)} style={{
+          width: "100%", textAlign: "left", padding: "0.875rem 1rem", borderRadius: 12,
+          border: "0.5px solid var(--border)", background: "var(--bg-primary)", cursor: "pointer",
+          marginBottom: "0.5rem",
+        }}>
+          <div style={{ fontSize: 14, fontWeight: 500, color: "var(--text-primary)" }}>Cycle {c.cycle}</div>
+          <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 2 }}>
+            {fmtDate(c.first)} – {fmtDate(c.last)} · {c.count} set{c.count === 1 ? "" : "s"}
+          </div>
+        </button>
+      ))}
     </div>
   );
 }
@@ -895,6 +1030,10 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState(null);
   const [theme, setTheme] = useState(() => localStorage.getItem("pb_theme") || "light");
+  const [cycle, setCycle] = useState(() => {
+    const saved = parseInt(localStorage.getItem("pb_cycle"));
+    return isNaN(saved) ? 1 : saved;
+  });
   const saveTimers = useRef({});
 
   // Apply theme variables whenever theme changes
@@ -912,16 +1051,34 @@ export default function App() {
     try {
       await sb("workout_logs?limit=1", { method: "GET", headers: { Range: "0-0" } });
       setReady(true);
-      loadLogs();
+      const resolvedCycle = await resolveCycle();
+      loadLogs(resolvedCycle);
     } catch {
       setNotice("Running in offline mode — logs will save once deployed to Vercel.");
       setReady(true);
     }
   };
 
-  const loadLogs = async () => {
+  // Current cycle is whichever is higher: what this device remembers, or the
+  // highest cycle any device has actually logged a set under (keeps multiple
+  // devices in sync once a new cycle has at least one log).
+  const resolveCycle = async () => {
     try {
-      const data = await sb("workout_logs?select=log_key,weight,reps", { method: "GET" });
+      const rows = await sb("workout_logs?select=cycle&order=cycle.desc&limit=1", { method: "GET" });
+      const dbMax = rows?.[0]?.cycle || 1;
+      const resolved = Math.max(dbMax, cycle);
+      setCycle(resolved);
+      localStorage.setItem("pb_cycle", resolved);
+      return resolved;
+    } catch (e) {
+      console.error(e);
+      return cycle;
+    }
+  };
+
+  const loadLogs = async (forCycle) => {
+    try {
+      const data = await sb(`workout_logs?select=log_key,weight,reps&cycle=eq.${forCycle}`, { method: "GET" });
       if (data) {
         const parsed = {};
         data.forEach(r => { parsed[r.log_key] = { weight: r.weight, reps: r.reps }; });
@@ -938,10 +1095,20 @@ export default function App() {
         await sb("workout_logs?on_conflict=log_key", {
           method: "POST",
           headers: { Prefer: "resolution=merge-duplicates,return=representation" },
-          body: JSON.stringify({ log_key: key, weight: val.weight || null, reps: val.reps || null }),
+          body: JSON.stringify({ log_key: key, weight: val.weight || null, reps: val.reps || null, cycle }),
         });
       } catch (e) { console.error(e); }
     }, 600);
+  };
+
+  const startNewCycle = () => {
+    const newCycle = cycle + 1;
+    localStorage.setItem("pb_cycle", newCycle);
+    localStorage.setItem("pb_weekIdx", 0);
+    localStorage.setItem("pb_daySlot", 0);
+    setCycle(newCycle);
+    setLogs({});
+    setView("workout");
   };
 
   return (
@@ -954,8 +1121,15 @@ export default function App() {
       {ready && (
         <>
           {view === "home" && <HomeView onWorkout={() => setView("workout")} onAnalytics={() => setView("analytics")} theme={theme} toggleTheme={toggleTheme} />}
-          {view === "workout" && <WorkoutView onBack={() => setView("home")} onAnalytics={() => setView("analytics")} logs={logs} onLog={onLog} theme={theme} toggleTheme={toggleTheme} />}
-          {view === "analytics" && <AnalyticsView onBack={() => setView("workout")} logs={logs} />}
+          {view === "workout" && (
+            <WorkoutView key={cycle} onBack={() => setView("home")} onAnalytics={() => setView("analytics")}
+              onSettings={() => setView("settings")} logs={logs} onLog={onLog} theme={theme} toggleTheme={toggleTheme} cycle={cycle} />
+          )}
+          {view === "analytics" && <AnalyticsView onBack={() => setView("workout")} logs={logs} cycle={cycle} />}
+          {view === "settings" && (
+            <SettingsView cycle={cycle} onBack={() => setView("workout")} onStartNewCycle={startNewCycle} onHistory={() => setView("history")} />
+          )}
+          {view === "history" && <HistoryView currentCycle={cycle} onBack={() => setView("settings")} />}
         </>
       )}
       {ready && view === "workout" && <FloatingTimer />}
