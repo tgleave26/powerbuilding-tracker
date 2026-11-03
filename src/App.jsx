@@ -747,41 +747,76 @@ function WorkoutView({ onBack, onAnalytics, onSettings, logs, onLog, theme, togg
   );
 }
 
-function AnalyticsView({ onBack, logs, cycle = 1, heading = "Analytics" }) {
+function AnalyticsView({ onBack, logs, cycle = 1, heading = "Analytics", allTime = false }) {
   const lifts = ["squat", "bench", "deadlift"];
   const labels = { squat: "Squat", bench: "Bench", deadlift: "Deadlift" };
   const colors = { squat: "#378ADD", bench: "#D85A30", deadlift: "#1D9E75" };
   const prefix = cycle > 1 ? `c${cycle}_` : "";
 
-  const chartData = PROGRAM.weeks.map((_, wi) => {
-    const row = { week: `W${wi + 1}` };
-    lifts.forEach(lift => {
-      let best = null;
-      PROGRAM.days.forEach(day => {
-        const ex = day.exercises.find(e => e.mainLift === lift);
-        if (!ex) return;
-        ["heavy", "work"].forEach(type => {
-          for (let i = 0; i < 10; i++) {
-            const val = logs[`${prefix}${day.id}_w${wi}_${ex.id}_${type}_${i}`];
-            if (val?.weight) {
-              const w = parseFloat(val.weight);
-              if (!best || w > best) best = w;
-            }
-          }
+  // allTime pulls every cycle's logs straight from Supabase so the chart runs
+  // across real calendar dates instead of per-cycle week numbers, which would
+  // otherwise overlap (every cycle has its own W1..W6).
+  const [historyRows, setHistoryRows] = useState(null);
+  useEffect(() => {
+    if (!allTime) return;
+    (async () => {
+      try {
+        const rows = await sb("workout_logs?select=log_key,weight,logged_at&order=logged_at.asc", { method: "GET" });
+        setHistoryRows(rows || []);
+      } catch (e) { console.error(e); setHistoryRows([]); }
+    })();
+  }, [allTime]);
+
+  // Matches only the exact main-lift exercise (e.g. "squat"), not a compound
+  // exercise whose id happens to contain the lift name as a sub-token (e.g.
+  // "hack_squat", "front_squat", "incline_bench").
+  const liftOf = (key) => lifts.find(l => new RegExp(`w\\d+_${l}_(?:heavy|work)_\\d+$`).test(key));
+  // Parses a bare "YYYY-MM-DD" as a local date — new Date(string) would read
+  // it as UTC midnight and can display the wrong day depending on timezone.
+  const localDate = (d) => { const [y, m, day] = d.split("-").map(Number); return new Date(y, m - 1, day); };
+
+  const chartData = allTime
+    ? (() => {
+        if (!historyRows) return [];
+        const byDate = {};
+        historyRows.forEach(r => {
+          if (!r.weight) return;
+          const lift = liftOf(r.log_key);
+          if (!lift) return;
+          const date = r.logged_at.slice(0, 10);
+          const w = parseFloat(r.weight);
+          if (!byDate[date]) byDate[date] = { date };
+          if (!byDate[date][lift] || w > byDate[date][lift]) byDate[date][lift] = w;
         });
+        return Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
+      })()
+    : PROGRAM.weeks.map((_, wi) => {
+        const row = { week: `W${wi + 1}` };
+        lifts.forEach(lift => {
+          let best = null;
+          PROGRAM.days.forEach(day => {
+            const ex = day.exercises.find(e => e.mainLift === lift);
+            if (!ex) return;
+            ["heavy", "work"].forEach(type => {
+              for (let i = 0; i < 10; i++) {
+                const val = logs[`${prefix}${day.id}_w${wi}_${ex.id}_${type}_${i}`];
+                if (val?.weight) {
+                  const w = parseFloat(val.weight);
+                  if (!best || w > best) best = w;
+                }
+              }
+            });
+          });
+          if (best) row[lift] = best;
+        });
+        return row;
       });
-      if (best) row[lift] = best;
-    });
-    return row;
-  });
 
   const prs = {};
   lifts.forEach(lift => {
     let pr = PROGRAM.maxes[lift];
     Object.entries(logs).forEach(([k, v]) => {
-      if (k.includes(`_${lift}_`) || k.includes(`_${lift === "squat" ? "squat" : lift}_`)) {
-        if (v?.weight && parseFloat(v.weight) > pr) pr = parseFloat(v.weight);
-      }
+      if (liftOf(k) === lift && v?.weight && parseFloat(v.weight) > pr) pr = parseFloat(v.weight);
     });
     prs[lift] = pr;
   });
@@ -807,19 +842,27 @@ function AnalyticsView({ onBack, logs, cycle = 1, heading = "Analytics" }) {
       </div>
 
       <div style={{ background: "var(--bg-primary)", border: "0.5px solid var(--border)", borderRadius: 12, padding: "1rem 1.25rem", marginBottom: "1.25rem" }}>
-        <div style={{ fontWeight: 500, fontSize: 14, marginBottom: "1rem", color: "var(--text-primary)" }}>Top weight logged per week</div>
-        <ResponsiveContainer width="100%" height={220}>
-          <LineChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-            <XAxis dataKey="week" tick={{ fontSize: 11, fill: "var(--text-secondary)" }} />
-            <YAxis tick={{ fontSize: 11, fill: "var(--text-secondary)" }} />
-            <Tooltip contentStyle={{ background: "var(--bg-primary)", border: "0.5px solid var(--border)", borderRadius: 8, fontSize: 13 }} />
-            <Legend wrapperStyle={{ fontSize: 12 }} />
-            {lifts.map(lift => (
-              <Line key={lift} type="monotone" dataKey={lift} name={labels[lift]} stroke={colors[lift]} strokeWidth={2} dot={{ r: 4 }} connectNulls />
-            ))}
-          </LineChart>
-        </ResponsiveContainer>
+        <div style={{ fontWeight: 500, fontSize: 14, marginBottom: "1rem", color: "var(--text-primary)" }}>
+          {allTime ? "Top weight logged over time" : "Top weight logged per week"}
+        </div>
+        {allTime && !historyRows ? (
+          <div style={{ fontSize: 13, color: "var(--text-secondary)", padding: "1rem 0" }}>Loading…</div>
+        ) : (
+          <ResponsiveContainer width="100%" height={220}>
+            <LineChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <XAxis dataKey={allTime ? "date" : "week"} tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
+                tickFormatter={allTime ? (d) => localDate(d).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : undefined} />
+              <YAxis tick={{ fontSize: 11, fill: "var(--text-secondary)" }} />
+              <Tooltip contentStyle={{ background: "var(--bg-primary)", border: "0.5px solid var(--border)", borderRadius: 8, fontSize: 13 }}
+                labelFormatter={allTime ? (d) => localDate(d).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : undefined} />
+              <Legend wrapperStyle={{ fontSize: 12 }} />
+              {lifts.map(lift => (
+                <Line key={lift} type="monotone" dataKey={lift} name={labels[lift]} stroke={colors[lift]} strokeWidth={2} dot={{ r: 4 }} connectNulls />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        )}
       </div>
 
       <div style={{ background: "var(--bg-secondary)", borderRadius: 12, padding: "0.875rem 1rem" }}>
@@ -1125,7 +1168,7 @@ export default function App() {
             <WorkoutView key={cycle} onBack={() => setView("home")} onAnalytics={() => setView("analytics")}
               onSettings={() => setView("settings")} logs={logs} onLog={onLog} theme={theme} toggleTheme={toggleTheme} cycle={cycle} />
           )}
-          {view === "analytics" && <AnalyticsView onBack={() => setView("workout")} logs={logs} cycle={cycle} />}
+          {view === "analytics" && <AnalyticsView onBack={() => setView("workout")} logs={logs} cycle={cycle} allTime />}
           {view === "settings" && (
             <SettingsView cycle={cycle} onBack={() => setView("workout")} onStartNewCycle={startNewCycle} onHistory={() => setView("history")} />
           )}
