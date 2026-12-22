@@ -1,29 +1,16 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import {
-  BACK_POOL, BACK_STAGES, WARMUP, PLAN_KEY, PLAN_WEEK_BASE, getStage, stageExercises, createPlan, resumePoint,
-  timeline, currentStage, planDayIndexes, daysUntilMove, nextWeek, switchStage, isDayDone, today,
+  BACK_POOL, BACK_STAGES, WARMUP, PLAN_WEEK_BASE, getStage, stageExercises, createPlan, resumePoint,
+  timeline, currentStage, planDayIndexes, daysUntilMove, nextWeek, undoWeek, switchStage, isDayDone, today,
 } from "./backPlan.js";
-
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_KEY;
-
-const sb = async (path, opts = {}) => {
-  const { headers: extraHeaders, prefer, ...restOpts } = opts;
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    headers: {
-      apikey: SUPABASE_KEY,
-      Authorization: `Bearer ${SUPABASE_KEY}`,
-      "Content-Type": "application/json",
-      Prefer: prefer || "return=representation",
-      ...extraHeaders,
-    },
-    ...restOpts,
-  });
-  if (!res.ok) throw new Error(await res.text());
-  const text = await res.text();
-  return text ? JSON.parse(text) : null;
-};
+import { EXERCISE_POOL } from "./exercises.js";
+import {
+  PLAN_KEY, PREFS_KEY, SETS_ONLY, loadJSON, saveJSON, sb, sbAll, readState, save, dropPending, pendingSets,
+  getSaveStatus, onSaveStatus, startSync,
+} from "./store.js";
+import ExercisePicker from "./ExercisePicker.jsx";
+import RestTimer from "./RestTimer.jsx";
 
 const LIGHT = {
   "--bg-page": "#f9f9f8",
@@ -52,15 +39,6 @@ function applyTheme(vars) {
   Object.entries(vars).forEach(([k, v]) => root.style.setProperty(k, v));
   document.body.style.background = vars["--bg-page"];
   document.body.style.color = vars["--text-primary"];
-}
-
-function loadJSON(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
 }
 
 const PROGRAM = {
@@ -93,18 +71,18 @@ const PROGRAM = {
         { id: "incline_db_p1", name: "Incline DB Press",   sets: 3, rpe: true },
         { id: "lat_raises_p1", name: "Lateral Raises",     sets: 3, rpe: true, repRange: "12–15" },
         { id: "face_pulls_p1", name: "Face Pulls",         sets: 3, rpe: true, repRange: "12–15" },
-        { id: "crunches_p1",   name: "Weighted Crunches",  sets: 3, rpe: true },
+        { id: "crunches_p1",   name: "Weighted Crunches",  sets: 3, bodyweight: true, rpe: true },
       ],
     },
     {
       id: "pull1", name: "Pull 1",
       exercises: [
         { id: "deadlift",              name: "Deadlift",          isMain: true, mainLift: "deadlift" },
-        { id: "weighted_pullups_pull1",name: "Weighted Pull-Ups", sets: 3, rpe: true },
+        { id: "weighted_pullups_pull1",name: "Weighted Pull-Ups", sets: 3, bodyweight: true, rpe: true },
         { id: "cable_row_pull1",       name: "Cable Row",         sets: 3, rpe: true, repRange: "6–8" },
         { id: "face_pulls_pull1",      name: "Face Pulls",        sets: 3, rpe: true, repRange: "12–15" },
         { id: "db_curl_pull1",         name: "DB Curl",           sets: 3, rpe: true },
-        { id: "crunches_pull1",        name: "Weighted Crunches", sets: 3, rpe: true },
+        { id: "crunches_pull1",        name: "Weighted Crunches", sets: 3, bodyweight: true, rpe: true },
       ],
     },
     {
@@ -112,8 +90,8 @@ const PROGRAM = {
       exercises: [
         { id: "squat",       name: "Back Squat",    isMain: true, mainLift: "squat" },
         { id: "hack_squat",  name: "Hack Squat",    sets: 3, rpe: true },
-        { id: "db_step_ups", name: "DB Step-Ups",   sets: 3, rpe: true },
-        { id: "ghd",         name: "GHD",           sets: 3, rpe: true },
+        { id: "db_step_ups", name: "DB Step-Ups",   sets: 3, bodyweight: true, rpe: true },
+        { id: "ghd",         name: "GHD",           sets: 3, bodyweight: true, rpe: true },
         { id: "leg_ext_l2",  name: "Leg Extension", sets: 3, rpe: true },
         { id: "calves",      name: "Calves",        sets: 3, rpe: true, repRange: "10–15" },
       ],
@@ -126,7 +104,7 @@ const PROGRAM = {
         { id: "pushdowns_p2",   name: "Cable Tricep Pushdowns",  sets: 3, rpe: true },
         { id: "skulls_p2",      name: "Skull Crushers",          sets: 3, rpe: true },
         { id: "incline_db_p2",  name: "Incline DB Press",        sets: 3, rpe: true },
-        { id: "crunches_p2",    name: "Weighted Crunches",       sets: 3, rpe: true },
+        { id: "crunches_p2",    name: "Weighted Crunches",       sets: 3, bodyweight: true, rpe: true },
       ],
     },
     {
@@ -137,7 +115,7 @@ const PROGRAM = {
         { id: "lat_pulldown_pull2",    name: "Lat Pulldown",       sets: 3, rpe: true },
         { id: "rope_hammer_pull2",     name: "Rope Hammer Curls",  sets: 3, rpe: true },
         { id: "incline_db_curl_pull2", name: "Incline DB Curl",    sets: 3, rpe: true },
-        { id: "crunches_pull2",        name: "Weighted Crunches",  sets: 3, rpe: true },
+        { id: "crunches_pull2",        name: "Weighted Crunches",  sets: 3, bodyweight: true, rpe: true },
       ],
     },
   ],
@@ -176,303 +154,123 @@ const getRepRange = (ex, weekIdx) => {
   return "4–8";
 };
 
-// Pool of swappable exercises, organized by muscle group. IDs that match a
-// PROGRAM default (e.g. "squat", "bench", "deadlift") preserve main-lift
-// progression and analytics tracking when selected.
-const EXERCISE_POOL = {
-  Legs: [
-    { id: "squat", name: "Back Squat", isMain: true, mainLift: "squat" },
-    { id: "front_squat", name: "Front Squat", sets: 3, rpe: true },
-    { id: "hack_squat", name: "Hack Squat", sets: 3, rpe: true },
-    { id: "leg_press", name: "Leg Press", sets: 3, rpe: true },
-    { id: "leg_press_single", name: "Single Leg Press", sets: 3, rpe: true },
-    { id: "rdl", name: "RDL", sets: 3, rpe: true },
-    { id: "leg_extension", name: "Leg Extension", sets: 3, rpe: true },
-    { id: "leg_curl", name: "Leg Curl", sets: 3, rpe: true },
-    { id: "hip_abductors", name: "Hip Abductors", sets: 3, rpe: true },
-    { id: "db_step_ups", name: "DB Step-Ups", sets: 3, rpe: true },
-    { id: "walking_lunges", name: "Walking Lunges", sets: 3, rpe: true },
-    { id: "bulgarian_split_squat", name: "Bulgarian Split Squat", sets: 3, rpe: true },
-    { id: "calves", name: "Calves", sets: 3, rpe: true, repRange: "10–15" },
-    { id: "ghd", name: "GHD", sets: 3, rpe: true },
-  ],
-  Chest: [
-    { id: "bench", name: "Flat Barbell Bench", isMain: true, mainLift: "bench" },
-    { id: "incline_bench", name: "Incline Barbell Bench", sets: 3, rpe: true },
-    { id: "cgbench", name: "Close Grip Bench", sets: 3, rpe: true },
-    { id: "incline_db", name: "Incline DB Press", sets: 3, rpe: true },
-    { id: "flat_db", name: "Flat DB Press", sets: 3, rpe: true },
-    { id: "cable_fly", name: "Cable Fly", sets: 3, rpe: true, repRange: "12–15" },
-    { id: "dips", name: "Dips", sets: 3, rpe: true },
-    { id: "pushups", name: "Push-Ups", sets: 3, rpe: true },
-  ],
-  Shoulders: [
-    { id: "ohp", name: "Overhead Press", sets: 3, rpe: true },
-    { id: "db_shoulder_press", name: "DB Shoulder Press", sets: 3, rpe: true },
-    { id: "arnold_press", name: "Arnold Press", sets: 3, rpe: true },
-    { id: "lat_raises", name: "Lateral Raises", sets: 3, rpe: true, repRange: "12–15" },
-    { id: "rear_delt_fly", name: "Rear Delt Fly", sets: 3, rpe: true, repRange: "12–15" },
-    { id: "face_pulls", name: "Face Pulls", sets: 3, rpe: true, repRange: "12–15" },
-  ],
-  Back: [
-    { id: "deadlift", name: "Deadlift", isMain: true, mainLift: "deadlift" },
-    { id: "weighted_pullups", name: "Weighted Pull-Ups", sets: 3, rpe: true },
-    { id: "chinups", name: "Chin-Ups", sets: 3, rpe: true },
-    { id: "lat_pulldown", name: "Lat Pulldown", sets: 3, rpe: true },
-    { id: "cable_row", name: "Cable Row", sets: 3, rpe: true, repRange: "6–8" },
-    { id: "seated_row", name: "Seated Row", sets: 3, rpe: true, repRange: "6–8" },
-    { id: "pendlay_row", name: "Pendlay Row", sets: 3, rpe: true, repRange: "6–8" },
-    { id: "barbell_row", name: "Barbell Row", sets: 3, rpe: true, repRange: "6–8" },
-    { id: "tbar_row", name: "T-Bar Row", sets: 3, rpe: true, repRange: "6–8" },
-  ],
-  Biceps: [
-    { id: "db_curl", name: "DB Curl", sets: 3, rpe: true },
-    { id: "barbell_curl", name: "Barbell Curl", sets: 3, rpe: true },
-    { id: "incline_db_curl", name: "Incline DB Curl", sets: 3, rpe: true },
-    { id: "rope_hammer_curl", name: "Rope Hammer Curls", sets: 3, rpe: true },
-    { id: "preacher_curl", name: "Preacher Curl", sets: 3, rpe: true },
-  ],
-  Triceps: [
-    { id: "skull_crushers", name: "Skull Crushers", sets: 3, rpe: true },
-    { id: "tricep_pushdowns", name: "Cable Tricep Pushdowns", sets: 3, rpe: true },
-    { id: "overhead_tricep_ext", name: "Overhead Tricep Extension", sets: 3, rpe: true },
-  ],
-  Core: [
-    { id: "crunches", name: "Weighted Crunches", sets: 3, rpe: true },
-    { id: "hanging_leg_raise", name: "Hanging Leg Raise", sets: 3, rpe: true },
-    { id: "plank", name: "Plank", sets: 3, rpe: true, repRange: "30–60s" },
-    { id: "cable_woodchopper", name: "Cable Woodchopper", sets: 3, rpe: true },
-  ],
-};
+const FULL_POOL = { "Back Strength": BACK_POOL, ...EXERCISE_POOL };
+const EXERCISE_LIBRARY = Object.values(FULL_POOL).flat();
 
-EXERCISE_POOL["Back Strength"] = BACK_POOL;
-
-const EXERCISE_LIBRARY = Object.values(EXERCISE_POOL).flat();
-
-const MUSCLE_GROUPS = Object.keys(EXERCISE_POOL);
+// The same exercise can sit under different ids on different days (e.g. Leg Curl
+// on Legs 1 and Legs 2), so "Last" looks it up by name.
+const IDS_BY_NAME = {};
+[...EXERCISE_LIBRARY, ...PROGRAM.days.flatMap(d => d.exercises)].forEach(e => {
+  (IDS_BY_NAME[e.name] ||= new Set()).add(e.id);
+});
 
 function getFullPool(customExercises) {
   const pool = {};
-  Object.entries(EXERCISE_POOL).forEach(([group, exs]) => { pool[group] = [...exs]; });
+  Object.entries(FULL_POOL).forEach(([group, exs]) => { pool[group] = [...exs]; });
   customExercises.forEach(ex => {
-    if (!pool[ex.muscleGroup]) pool[ex.muscleGroup] = [];
-    pool[ex.muscleGroup].push(ex);
+    const group = ex.muscleGroup === "Legs" ? "Quads" : ex.muscleGroup;
+    if (!pool[group]) pool[group] = [];
+    pool[group].push(ex);
   });
   return pool;
-}
-
-function AddExerciseModal({ onClose, onAdd }) {
-  const [name, setName] = useState("");
-  const [group, setGroup] = useState(MUSCLE_GROUPS[0]);
-
-  const save = () => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-    const id = `custom_${slug || "exercise"}_${Date.now().toString(36)}`;
-    onAdd({ id, name: trimmed, muscleGroup: group, sets: 3, rpe: true });
-  };
-
-  return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "1rem" }}>
-      <div style={{ background: "var(--bg-primary)", borderRadius: 16, padding: "1.25rem", width: "100%", maxWidth: 360, border: "0.5px solid var(--border)" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
-          <div style={{ fontWeight: 500, fontSize: 16, color: "var(--text-primary)" }}>Add exercise to pool</div>
-          <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-secondary)", fontSize: 22, lineHeight: 1 }}>×</button>
-        </div>
-        <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 4 }}>Exercise name</div>
-        <input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Cable Crossover"
-          onKeyDown={e => { if (e.key === "Enter") save(); }}
-          style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: "0.5px solid var(--border)", background: "var(--bg-secondary)", fontSize: 14, color: "var(--text-primary)", marginBottom: 12, boxSizing: "border-box" }} />
-        <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 4 }}>Muscle group</div>
-        <select value={group} onChange={e => setGroup(e.target.value)}
-          style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: "0.5px solid var(--border)", background: "var(--bg-secondary)", fontSize: 14, color: "var(--text-primary)", marginBottom: 16, boxSizing: "border-box" }}>
-          {MUSCLE_GROUPS.map(g => <option key={g} value={g}>{g}</option>)}
-        </select>
-        <button onClick={save} disabled={!name.trim()}
-          style={{ width: "100%", padding: "12px 0", borderRadius: 10, border: "none", background: !name.trim() ? "var(--bg-secondary)" : "#378ADD", cursor: !name.trim() ? "not-allowed" : "pointer", fontSize: 14, color: !name.trim() ? "var(--text-tertiary)" : "#fff", fontWeight: 500 }}>
-          Add to pool
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function ExercisePicker({ current, pool, excludeIds = [], onSelect, onAddCustom, variant = "name", placeholder }) {
-  const [showAdd, setShowAdd] = useState(false);
-  const excludeSet = new Set(excludeIds);
-  const flat = Object.values(pool).flat();
-  const currentInPool = current && flat.some(x => x.id === current.id);
-
-  const handleChange = (e) => {
-    const v = e.target.value;
-    if (v === "__custom__") { setShowAdd(true); return; }
-    if (current && v === current.id) return;
-    const ex = flat.find(x => x.id === v);
-    if (ex) onSelect(ex);
-  };
-
-  const nameStyle = { fontWeight: 500, fontSize: 15, color: "var(--text-primary)", background: "transparent", border: "none", borderBottom: "1px dashed var(--border-strong)", padding: "0 14px 2px 0", cursor: "pointer", maxWidth: "100%" };
-  const addStyle = { width: "100%", padding: "9px 0", borderRadius: 8, border: "0.5px dashed var(--border)", background: "transparent", cursor: "pointer", fontSize: 13, color: "var(--text-secondary)", textAlign: "center" };
-
-  return (
-    <>
-      <select value={current ? current.id : ""} onChange={handleChange} style={variant === "name" ? nameStyle : addStyle}>
-        {!current && <option value="" disabled>{placeholder || "Select exercise…"}</option>}
-        {current && !currentInPool && <option value={current.id}>{current.name}</option>}
-        {Object.entries(pool).map(([group, exs]) => {
-          const options = exs.filter(ex => (current && ex.id === current.id) || !excludeSet.has(ex.id));
-          if (options.length === 0) return null;
-          return (
-            <optgroup label={group} key={group}>
-              {options.map(ex => <option key={ex.id} value={ex.id}>{ex.name}</option>)}
-            </optgroup>
-          );
-        })}
-        <option value="__custom__">+ Add new exercise…</option>
-      </select>
-      {showAdd && (
-        <AddExerciseModal
-          onClose={() => setShowAdd(false)}
-          onAdd={(ex) => { onAddCustom(ex); onSelect(ex); setShowAdd(false); }}
-        />
-      )}
-    </>
-  );
-}
-
-function FloatingTimer() {
-  const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState(null);
-  const [remaining, setRemaining] = useState(0);
-  const [running, setRunning] = useState(false);
-  const ref = useRef(null);
-
-  useEffect(() => {
-    if (running && remaining > 0) {
-      ref.current = setInterval(() => setRemaining(r => r - 1), 1000);
-    } else {
-      clearInterval(ref.current);
-      if (remaining === 0 && running) setRunning(false);
-    }
-    return () => clearInterval(ref.current);
-  }, [running, remaining]);
-
-  const start = (s) => { setSelected(s); setRemaining(s); setRunning(true); setOpen(false); };
-  const cancel = () => { setRunning(false); setRemaining(0); setSelected(null); };
-  const mins = Math.floor(remaining / 60);
-  const secs = remaining % 60;
-  const isActive = running || (selected && remaining === 0);
-
-  return (
-    <div style={{ position: "fixed", bottom: 20, right: 20, zIndex: 998 }}>
-      {open && (
-        <div style={{ position: "absolute", bottom: 66, right: 0, background: "var(--bg-primary)", border: "0.5px solid var(--border)", borderRadius: 14, padding: "0.75rem", width: 150, boxShadow: "0 4px 20px rgba(0,0,0,0.2)" }}>
-          <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 8, fontWeight: 500 }}>Rest Timer</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {[90, 180].map(s => (
-              <button key={s} onClick={() => start(s)} style={{
-                padding: "8px 0", borderRadius: 8, cursor: "pointer", fontWeight: 500, fontSize: 13,
-                border: `1.5px solid ${selected === s ? "#378ADD" : "var(--border)"}`,
-                background: selected === s ? "#E6F1FB" : "transparent",
-                color: selected === s ? "#185FA5" : "var(--text-primary)",
-              }}>
-                {s === 90 ? "90s" : "3 min"}
-              </button>
-            ))}
-            {(running || selected) && (
-              <button onClick={cancel} style={{ padding: "6px 0", borderRadius: 8, border: "none", background: "transparent", cursor: "pointer", fontSize: 12, color: "var(--text-secondary)" }}>
-                Cancel
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-      <button onClick={() => setOpen(o => !o)} style={{
-        width: 56, height: 56, borderRadius: 28, cursor: "pointer",
-        background: isActive ? "var(--bg-primary)" : "#378ADD",
-        color: isActive ? (remaining === 0 ? "#1D9E75" : "var(--text-primary)") : "#fff",
-        boxShadow: "0 4px 14px rgba(0,0,0,0.25)",
-        display: "flex", alignItems: "center", justifyContent: "center",
-        border: isActive ? "2.5px solid #378ADD" : "none",
-        fontSize: isActive ? 14 : 22, fontWeight: 500,
-      }}>
-        {isActive ? `${mins}:${String(secs).padStart(2, "0")}` : "⏱"}
-      </button>
-    </div>
-  );
 }
 
 // Bodyweight work (holds, bridges) counts as logged with reps alone.
 const isLogged = (ex, set) => !!(set?.reps && (set.weight || ex.bodyweight));
 
-function SetRow({ setNum, set, onUpdate, suggested, prev, ex }) {
+function SetRow({ setNum, set, onUpdate, suggested, last, ex }) {
   const done = isLogged(ex, set);
+  const unit = ex.unit || "reps";
+  const input = { width: "100%", padding: "7px 8px", borderRadius: 8, border: "0.5px solid var(--border)", background: "var(--bg-secondary)", fontSize: 16, color: "var(--text-primary)" };
+  // Typed minus signs would otherwise be stored as a negative weight.
+  const clean = (v) => v.replace("-", "");
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "28px 1fr 1fr 72px", gap: 8, alignItems: "center", padding: "6px 0", borderBottom: "0.5px solid var(--border)" }}>
-      <span style={{ fontSize: 12, color: "var(--text-secondary)", textAlign: "center" }}>{setNum}</span>
-      <div>
-        <input type="number" inputMode="decimal" placeholder={suggested || (ex.bodyweight ? "optional" : "lbs")} value={set.weight || ""}
-          onChange={e => onUpdate({ ...set, weight: e.target.value })}
-          style={{ width: "100%", padding: "6px 8px", borderRadius: 8, border: "0.5px solid var(--border)", background: "var(--bg-secondary)", fontSize: 14, color: "var(--text-primary)" }} />
-        {prev && <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 2 }}>Prev: {prev} lbs</div>}
+    <div style={{ padding: "6px 0", borderBottom: "0.5px solid var(--border)" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "24px 1fr 1fr 28px", gap: 8, alignItems: "center" }}>
+        <span style={{ fontSize: 12, color: "var(--text-secondary)", textAlign: "center" }}>{setNum}</span>
+        <input type="number" min="0" step="any" inputMode="decimal" aria-label={`${ex.name} set ${setNum} weight`} placeholder={suggested || (ex.bodyweight ? "optional" : "lbs")} value={set.weight || ""}
+          onChange={e => onUpdate({ ...set, weight: clean(e.target.value) })} style={input} />
+        <input type="number" min="0" step="any" inputMode="decimal" aria-label={`${ex.name} set ${setNum} ${unit}`} placeholder={unit} value={set.reps || ""}
+          onChange={e => onUpdate({ ...set, reps: clean(e.target.value) })} style={input} />
+        <span aria-label={done ? "Logged" : "Not logged"} style={{ fontSize: 14, textAlign: "center", color: done ? "#1D9E75" : "var(--text-tertiary)" }}>{done ? "✓" : "–"}</span>
       </div>
-      <input type="number" inputMode="numeric" placeholder={ex.unit || "reps"} value={set.reps || ""}
-        onChange={e => onUpdate({ ...set, reps: e.target.value })}
-        style={{ width: "100%", padding: "6px 8px", borderRadius: 8, border: "0.5px solid var(--border)", background: "var(--bg-secondary)", fontSize: 14, color: "var(--text-primary)" }} />
-      <span style={{ fontSize: 11, textAlign: "center", color: done ? "#1D9E75" : "var(--text-tertiary)" }}>
-        {done ? "✓" : "–"}
-      </span>
+      {last && (
+        <div style={{ fontSize: 12, color: "var(--text-secondary)", margin: "3px 0 0 32px" }}>
+          Last: {last.weight ? `${last.weight} lbs` : ""}{last.weight && last.reps ? " × " : ""}{last.reps ? `${last.reps}${last.weight ? "" : ` ${unit}`}` : ""}
+        </div>
+      )}
     </div>
   );
 }
 
-function ExerciseCard({ ex, weekIdx, dayId, logs, onLog, pool, excludeIds, onSwap, onAddCustom, isExtra, onRemove }) {
+const MAX_SETS = 15;
+const hasData = (v) => !!(v?.weight || v?.reps);
+
+function ExerciseCard({ ex, weekIdx, dayId, logs, onLog, setCount, onSetCount, picker, onRemove }) {
   const wk = PROGRAM.weeks[weekIdx];
   const isMain = !!ex.isMain;
   const md = isMain ? wk[ex.mainLift] : null;
-  const [extra, setExtra] = useState(0);
+  const [confirming, setConfirming] = useState(false);
 
   const key = (type, i) => `${dayId}_${ex.id}_${type}_${i}`;
   const get = (type, i) => logs[key(type, i)] || {};
-  const set = (type, i, val) => onLog(key(type, i), val);
-  const prev = (type, i) => {
-    const exact = new RegExp(`_w(\\d+)_${ex.id}_${type}_${i}$`);
-    let bestWeight = null;
-    let bestWeek = -1;
-    Object.entries(logs).forEach(([k, v]) => {
-      if (!v?.weight) return;
-      if (k.startsWith(dayId + "_")) return; // skip current session
-      const m = k.match(exact);
-      if (!m) return;
-      const w = parseInt(m[1]);
-      if (w > bestWeek) { bestWeek = w; bestWeight = v.weight; }
-    });
-    return bestWeight;
-  };
+  const set = (type, i, val) => { setConfirming(false); onLog(key(type, i), val); };
 
-  const workSets = isMain ? md.work[0] + extra : (ex.sets || 3) + extra;
+  // Most recent earlier week this exercise was logged, set by set.
+  const last = useMemo(() => {
+    const ids = [...(IDS_BY_NAME[ex.name] || new Set()).add(ex.id)].join("|");
+    const pattern = new RegExp(`_w(\\d+)_(?:${ids})_(heavy|work)_(\\d+)$`);
+    let week = -1, found = {};
+    Object.entries(logs).forEach(([k, v]) => {
+      if (!hasData(v) || k.startsWith(`${dayId}_`)) return;
+      const m = k.match(pattern);
+      if (!m) return;
+      const w = +m[1], here = dayId.match(/_w(\d+)$/);
+      if (here && w > +here[1]) return;
+      if (w > week) { week = w; found = {}; }
+      if (w === week) found[`${m[2]}_${m[3]}`] = v;
+    });
+    return found;
+  }, [logs, dayId, ex.id, ex.name]);
+
+  let logged = 0;
+  for (let i = 0; i < MAX_SETS; i++) if (hasData(logs[key("work", i)])) logged = i + 1;
+  const planned = isMain ? md.work[0] : ex.sets || 3;
+  // Never fewer rows than there are logged sets, so no set is ever hidden.
+  const workSets = Math.min(MAX_SETS, Math.max(1, logged, setCount ?? planned));
+  const lastSet = get("work", workSets - 1);
+
+  const removeSet = () => {
+    if (hasData(lastSet)) {
+      if (!confirming) return setConfirming(true);
+      onLog(key("work", workSets - 1), { weight: "", reps: "" });
+    }
+    setConfirming(false);
+    onSetCount(workSets - 1);
+  };
+  const setButton = (on) => ({ flex: 1, padding: "9px 0", borderRadius: 8, border: "0.5px dashed var(--border-strong)", background: "transparent", cursor: on ? "pointer" : "not-allowed", fontSize: 13, color: on ? "var(--text-secondary)" : "var(--text-tertiary)", opacity: on ? 1 : 0.6 });
+  const header = (
+    <div style={{ display: "grid", gridTemplateColumns: "24px 1fr 1fr 28px", gap: 8, marginBottom: 4, fontSize: 12, color: "var(--text-secondary)" }}>
+      <span style={{ textAlign: "center" }}>#</span><span>Weight (lbs)</span><span>{ex.unit ? ex.unit[0].toUpperCase() + ex.unit.slice(1) : "Reps"}</span><span />
+    </div>
+  );
 
   return (
-    <div style={{ background: "var(--bg-primary)", border: "0.5px solid var(--border)", borderRadius: 12, padding: "1rem 1.25rem", marginBottom: "0.75rem" }}>
+    <div style={{ background: "var(--bg-primary)", border: "0.5px solid var(--border)", borderRadius: 12, padding: "1rem", marginBottom: "0.75rem" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 10 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <ExercisePicker current={ex} pool={pool} excludeIds={excludeIds} onSelect={onSwap} onAddCustom={onAddCustom} variant="name" />
-          <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 4 }}>
+          <ExercisePicker current={ex} {...picker} />
+          <div style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 4 }}>
             {isMain
               ? `Heavy: ${md.heavy[0]}×${md.heavy[1]} @ ${md.heavy[2]} lbs · Back-off: ${md.work[0]}×${md.work[1]} @ ${md.work[2]} lbs`
-              : ex.target || `${ex.sets || 3} sets · ${getRepRange(ex, weekIdx)} reps · ${getRpe(weekIdx, ex.id)}`}
+              : ex.target || `${ex.sets || 3} set${ex.sets === 1 ? "" : "s"} · ${getRepRange(ex, weekIdx)}${ex.unit ? "" : " reps"}${ex.unit === "minutes" ? "" : ` · ${getRpe(weekIdx, ex.id)}`}`}
           </div>
-          {ex.note && <div style={{ fontSize: 12, color: "var(--text-tertiary)", marginTop: 3 }}>{ex.note}</div>}
+          {ex.note && <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 3 }}>{ex.note}</div>}
         </div>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, marginLeft: 8, flexShrink: 0 }}>
-          {isMain && (
-            <span style={{ fontSize: 11, background: "#E6F1FB", color: "#185FA5", padding: "3px 10px", borderRadius: 20, fontWeight: 500 }}>Main Lift</span>
-          )}
-          {isExtra && (
-            <button onClick={onRemove} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-tertiary)", fontSize: 11, padding: 0 }}>
-              Remove
-            </button>
+          {isMain && <span style={{ fontSize: 11, background: "#E6F1FB", color: "#185FA5", padding: "3px 10px", borderRadius: 20, fontWeight: 500 }}>Main Lift</span>}
+          {onRemove && !logged && (
+            <button onClick={onRemove} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-secondary)", fontSize: 13, padding: "2px 0" }}>Remove</button>
           )}
         </div>
       </div>
@@ -480,33 +278,24 @@ function ExerciseCard({ ex, weekIdx, dayId, logs, onLog, pool, excludeIds, onSwa
       {isMain && (
         <>
           <div style={{ fontSize: 12, fontWeight: 500, color: "var(--text-secondary)", margin: "8px 0 6px" }}>Heavy Set</div>
-          <div style={{ display: "grid", gridTemplateColumns: "28px 1fr 1fr 72px", gap: 8, marginBottom: 4 }}>
-            {["#", "Weight (lbs)", "Reps", ""].map((h, i) => (
-              <span key={i} style={{ fontSize: 11, color: "var(--text-tertiary)", textAlign: i === 3 ? "center" : "left" }}>{h}</span>
-            ))}
-          </div>
-          <SetRow ex={ex} setNum="H" set={get("heavy", 0)} onUpdate={v => set("heavy", 0, v)} suggested={md.heavy[2]} prev={prev("heavy", 0)} />
+          {header}
+          <SetRow ex={ex} setNum="H" set={get("heavy", 0)} onUpdate={v => set("heavy", 0, v)} suggested={md.heavy[2]} last={last.heavy_0} />
           <div style={{ fontSize: 12, fontWeight: 500, color: "var(--text-secondary)", margin: "10px 0 6px" }}>Working Sets</div>
         </>
       )}
-
-      {!isMain && (
-        <div style={{ display: "grid", gridTemplateColumns: "28px 1fr 1fr 72px", gap: 8, marginBottom: 4 }}>
-          {["#", "Weight (lbs)", ex.unit ? ex.unit[0].toUpperCase() + ex.unit.slice(1) : "Reps", ""].map((h, i) => (
-            <span key={i} style={{ fontSize: 11, color: "var(--text-tertiary)", textAlign: i === 3 ? "center" : "left" }}>{h}</span>
-          ))}
-        </div>
-      )}
+      {!isMain && header}
 
       {Array.from({ length: workSets }).map((_, i) => (
         <SetRow key={i} ex={ex} setNum={i + 1} set={get("work", i)} onUpdate={v => set("work", i, v)}
-          suggested={isMain ? md.work[2] : ex.suggested} prev={prev("work", i)} />
+          suggested={isMain ? md.work[2] : ex.suggested} last={last[`work_${i}`]} />
       ))}
 
-      <button onClick={() => setExtra(e => e + 1)}
-        style={{ marginTop: 10, width: "100%", padding: "7px 0", borderRadius: 8, border: "0.5px dashed var(--border)", background: "transparent", cursor: "pointer", fontSize: 13, color: "var(--text-secondary)" }}>
-        + Add set
-      </button>
+      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+        <button onClick={removeSet} disabled={workSets <= 1} style={{ ...setButton(workSets > 1), ...(confirming && { color: "#C0392B", borderColor: "#C0392B" }) }}>
+          {confirming ? `Delete set ${workSets}? Tap again` : "− Remove set"}
+        </button>
+        <button onClick={() => { setConfirming(false); onSetCount(workSets + 1); }} disabled={workSets >= MAX_SETS} style={setButton(workSets < MAX_SETS)}>+ Add set</button>
+      </div>
     </div>
   );
 }
@@ -564,7 +353,7 @@ function countLoggedSets(dayId, exercises, logs) {
   return n;
 }
 
-function CompleteWorkoutModal({ meta, dayId, exercises, logs, onClose, nextUp }) {
+function CompleteWorkoutModal({ meta, dayId, exercises, logs, onClose, onUndo, nextUp }) {
   const [copied, setCopied] = useState(false);
   const summary = buildWorkoutSummary(meta, dayId, exercises, logs);
   const setsLogged = countLoggedSets(dayId, exercises, logs);
@@ -604,13 +393,18 @@ function CompleteWorkoutModal({ meta, dayId, exercises, logs, onClose, nextUp })
           style={{ width: "100%", padding: "12px 0", borderRadius: 10, border: "none", background: setsLogged === 0 ? "var(--bg-secondary)" : "#378ADD", cursor: setsLogged === 0 ? "not-allowed" : "pointer", fontSize: 14, color: setsLogged === 0 ? "var(--text-tertiary)" : "#fff", fontWeight: 500 }}>
           {copied ? "Copied!" : "Copy summary"}
         </button>
+        {onUndo && (
+          <button onClick={onUndo} style={{ width: "100%", padding: "11px 0", marginTop: 8, borderRadius: 10, border: "0.5px solid var(--border)", background: "transparent", cursor: "pointer", fontSize: 14, color: "var(--text-primary)" }}>
+            Not finished, keep going
+          </button>
+        )}
         {nextUp && <div style={{ fontSize: 13, color: "var(--text-secondary)", textAlign: "center", marginTop: 10 }}>{nextUp}</div>}
       </div>
     </div>
   );
 }
 
-function PlanCard({ plan, weekDone, workoutsLeft, onFinishWeek, onSwitchStage }) {
+function PlanCard({ plan, onUndoWeek, weekDone, workoutsLeft, onFinishWeek, onSwitchStage }) {
   const [open, setOpen] = useState(false);
   const [checked, setChecked] = useState({});
   const { stage, weekInStage } = currentStage(plan);
@@ -691,6 +485,7 @@ function PlanCard({ plan, weekDone, workoutsLeft, onFinishWeek, onSwitchStage })
               <ul style={{ ...small, paddingLeft: 18 }}>{stage.criteria.map(c => <li key={c}>{c}</li>)}</ul>
             </>
           )}
+          {onUndoWeek && <button onClick={onUndoWeek} style={btn(false)}>Started this week by mistake? Go back to week {weekNum - 1}</button>}
           {prevStage && <button onClick={() => onSwitchStage(prevStage.id)} style={btn(false)}>Flared up? Go back to {prevStage.name}</button>}
         </>
       )}
@@ -700,7 +495,14 @@ function PlanCard({ plan, weekDone, workoutsLeft, onFinishWeek, onSwitchStage })
   );
 }
 
-function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLog, theme, toggleTheme, cycle }) {
+function SaveStatus() {
+  const [status, setStatus] = useState(getSaveStatus());
+  useEffect(() => { setStatus(getSaveStatus()); return onSaveStatus(setStatus); }, []);
+  if (status === "offline") return <span style={{ color: "#B5651D" }}>No connection. Sets are kept on this device and will sync.</span>;
+  return <span>{status === "saving" ? "Saving…" : "All sets saved"}</span>;
+}
+
+function WorkoutView({ plan, onPlan, prefs, onPrefs, onAnalytics, onSettings, logs, onLog, theme, toggleTheme, cycle }) {
   // Original weeks 1-6 of this cycle, for looking back (or as the whole program
   // when the back plan is switched off).
   const hasEarlier = Object.keys(logs).some(k => /_w[0-5]_/.test(k));
@@ -714,13 +516,7 @@ function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLo
   const [completeOpen, setCompleteOpen] = useState(false);
   useEffect(() => { localStorage.setItem("pb_weekIdx", oldWeek); }, [oldWeek]);
 
-  const [customExercises, setCustomExercises] = useState(() => loadJSON("pb_customExercises", []));
-  const [swaps, setSwaps] = useState(() => loadJSON("pb_swaps", {}));
-  const [extraExercises, setExtraExercises] = useState(() => loadJSON("pb_extraExercises", {}));
-
-  useEffect(() => { localStorage.setItem("pb_customExercises", JSON.stringify(customExercises)); }, [customExercises]);
-  useEffect(() => { localStorage.setItem("pb_swaps", JSON.stringify(swaps)); }, [swaps]);
-  useEffect(() => { localStorage.setItem("pb_extraExercises", JSON.stringify(extraExercises)); }, [extraExercises]);
+  const { customExercises, swaps, alwaysSwaps, extraExercises, setCounts } = prefs;
 
   const weeks = timeline(plan);
   const planWeek = Math.min(viewWeek ?? currentWeek, weeks.length - 1);
@@ -737,7 +533,7 @@ function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLo
   const dayIdFor = (d) => `${cyclePrefix}${d.id}_w${weekKey}`;
   const dayDone = (d) => legacy
     ? Object.entries(logs).some(([k, v]) => k.startsWith(`${dayIdFor(d)}_`) && (v?.weight || v?.reps))
-    : isDayDone(plan, dayIdFor(d));
+    : isDayDone(plan, dayIdFor(d), Object.entries(logs).some(([k, v]) => hasData(v) && k.startsWith(`${dayIdFor(d)}_`)));
   const doneCount = weekDays.filter(dayDone).length;
   const nextSlot = weekDays.findIndex(d => !dayDone(d));
   const daySlot = pinnedSlot ?? (nextSlot < 0 ? weekDays.length - 1 : nextSlot);
@@ -760,7 +556,16 @@ function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLo
   const planned = stageExercises(stage, day, EXERCISE_LIBRARY);
   const daySwaps = swaps[dayId] || {};
   const dayExtras = extraExercises[dayId] || [];
-  const baseExercises = planned.map(ex => daySwaps[ex.id] || ex);
+  const plannedNames = new Set(planned.map(e => e.name));
+  const loggedUnder = (id) => Object.entries(logs).some(([k, v]) => hasData(v) && (k.startsWith(`${dayId}_${id}_work_`) || k.startsWith(`${dayId}_${id}_heavy_`)));
+  // Today's swap first, then an every-week swap. An every-week swap is skipped
+  // where it would hide logged sets or put the same exercise in a day twice.
+  const resolve = (ex) => {
+    if (daySwaps[ex.id]) return daySwaps[ex.id];
+    const swap = !legacy && alwaysSwaps[ex.id];
+    return swap && !plannedNames.has(swap.name) && !loggedUnder(ex.id) ? swap : ex;
+  };
+  const baseExercises = planned.map(resolve);
   const allExercises = [...baseExercises, ...dayExtras];
   const loggedCount = countLoggedSets(dayId, allExercises, logs);
 
@@ -778,22 +583,27 @@ function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLo
   };
   const upNext = weekDays.find((d, i) => i !== daySlot && !dayDone(d));
   const nextUp = legacy || planWeek !== currentWeek ? null : upNext ? `Next up: ${upNext.name}` : `That's week ${planWeek + 1} done.`;
-  const handleAddCustom = (ex) => {
-    setCustomExercises(prev => prev.some(e => e.id === ex.id) ? prev : [...prev, ex]);
+  const undoComplete = () => {
+    onPlan(p => { const done = { ...p.done }; delete done[dayId]; return { ...p, done }; });
+    setCompleteOpen(false);
   };
-  const handleSwap = (origId, newEx) => {
-    setSwaps(prev => ({ ...prev, [dayId]: { ...(prev[dayId] || {}), [origId]: newEx } }));
-  };
-  const handleSwapExtra = (slotId, newEx) => {
-    setExtraExercises(prev => ({ ...prev, [dayId]: (prev[dayId] || []).map(e => e.slotId === slotId ? { ...newEx, slotId } : e) }));
-  };
-  const handleAddExtra = (newEx) => {
-    const slotId = `extra_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    setExtraExercises(prev => ({ ...prev, [dayId]: [...(prev[dayId] || []), { ...newEx, slotId }] }));
-  };
-  const handleRemoveExtra = (slotId) => {
-    setExtraExercises(prev => ({ ...prev, [dayId]: (prev[dayId] || []).filter(e => e.slotId !== slotId) }));
-  };
+
+  const handleAddCustom = (ex) => onPrefs(p => ({ ...p, customExercises: [...p.customExercises, ex] }));
+  const handleSwap = (orig, ex, always) => onPrefs(p => {
+    const day = { ...p.swaps[dayId], [orig.id]: ex };
+    const every = { ...p.alwaysSwaps };
+    if (always) { if (ex.id === orig.id) delete every[orig.id]; else every[orig.id] = ex; }
+    return { ...p, swaps: { ...p.swaps, [dayId]: day }, alwaysSwaps: every };
+  });
+  const setExtras = (change) => onPrefs(p => ({ ...p, extraExercises: { ...p.extraExercises, [dayId]: change(p.extraExercises[dayId] || []) } }));
+  const handleSetCount = (exId, n) => onPrefs(p => ({ ...p, setCounts: { ...p.setCounts, [`${dayId}_${exId}`]: n } }));
+  const pickerFor = (ex, onSelect, canRepeat) => ({
+    pool, onSelect, canRepeat, onAddCustom: handleAddCustom, exclude: allExercises.filter(e => e.id !== ex?.id),
+    // Lifts this stage deliberately leaves out.
+    flagBack: (e) => e.loadsBack && !!stage && ["settle", "control", "build", "reload"].includes(stage.id)
+      && !Object.values(stage.days).flat().some(x => (x.id || x) === e.id),
+  });
+  const weekStarted = !legacy && Object.keys(logs).some(k => hasData(logs[k]) && k.includes(`_w${PLAN_WEEK_BASE + currentWeek}_`));
 
   return (
     <div>
@@ -839,7 +649,7 @@ function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLo
         })}
       </div>
       <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: "1rem", display: "flex", justifyContent: "space-between", gap: 8 }}>
-        <span>{doneCount} of 5 workouts done</span>
+        <span>{doneCount} of 5 workouts done · <SaveStatus /></span>
         {!legacy && planWeek !== currentWeek && (
           <button onClick={() => goToWeek(currentWeek)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#378ADD", fontSize: 12 }}>Go to this week</button>
         )}
@@ -874,6 +684,7 @@ function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLo
 
       {!legacy && planWeek === currentWeek && (
         <PlanCard key={`${currentWeek}-${plan.weeks[currentWeek].stage}`} plan={plan} weekDone={weekDone} workoutsLeft={5 - doneCount}
+          onUndoWeek={currentWeek > 0 && !weekStarted ? () => { onPlan(undoWeek); setPinnedSlot(null); } : null}
           onFinishWeek={finishWeek} onSwitchStage={(s) => { onPlan(p => switchStage(p, s)); setPinnedSlot(null); }} />
       )}
       {isFuture && (
@@ -883,29 +694,32 @@ function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLo
       )}
 
       <fieldset disabled={isFuture} style={{ border: "none", padding: 0, margin: 0, minWidth: 0, opacity: isFuture ? 0.6 : 1 }}>
-      {planned.map(origEx => {
-        const ex = daySwaps[origEx.id] || origEx;
-        const excludeIds = allExercises.filter(e => e.id !== ex.id).map(e => e.id);
+      {planned.map((orig, i) => {
+        const ex = baseExercises[i];
+        const swapped = ex.id !== orig.id;
         return (
-          <ExerciseCard key={`${origEx.id}-${dayId}-${stage?.id}`} ex={ex} weekIdx={waveIdx}
-            dayId={dayId} logs={logs} onLog={handleLog} pool={pool} excludeIds={excludeIds}
-            onSwap={newEx => handleSwap(origEx.id, newEx)} onAddCustom={handleAddCustom} />
+          <div key={`${orig.id}-${dayId}-${stage?.id}`}>
+            <ExerciseCard ex={ex} weekIdx={waveIdx} dayId={dayId} logs={logs} onLog={handleLog}
+              setCount={setCounts[`${dayId}_${ex.id}`]} onSetCount={n => handleSetCount(ex.id, n)}
+              picker={pickerFor(ex, (e, always) => handleSwap(orig, e, always), !legacy)} />
+            {swapped && !loggedUnder(ex.id) && (
+              <div style={{ fontSize: 12, color: "var(--text-secondary)", margin: "-4px 4px 12px", display: "flex", justifyContent: "space-between", gap: 8 }}>
+                <span>{alwaysSwaps[orig.id]?.id === ex.id ? "Swapped every week" : "Swapped today"} for {orig.name}</span>
+                <button onClick={() => handleSwap(orig, orig, true)} style={{ background: "none", border: "none", padding: 0, color: "#378ADD", fontSize: 12, cursor: "pointer", whiteSpace: "nowrap" }}>Undo swap</button>
+              </div>
+            )}
+          </div>
         );
       })}
 
-      {dayExtras.map(ex => {
-        const excludeIds = allExercises.filter(e => e.id !== ex.id).map(e => e.id);
-        return (
-          <ExerciseCard key={`${ex.slotId}-${dayId}`} ex={ex} weekIdx={waveIdx}
-            dayId={dayId} logs={logs} onLog={handleLog} pool={pool} excludeIds={excludeIds}
-            onSwap={newEx => handleSwapExtra(ex.slotId, newEx)} onAddCustom={handleAddCustom}
-            isExtra onRemove={() => handleRemoveExtra(ex.slotId)} />
-        );
-      })}
+      {dayExtras.map(ex => (
+        <ExerciseCard key={`${ex.slotId}-${dayId}`} ex={ex} weekIdx={waveIdx} dayId={dayId} logs={logs} onLog={handleLog}
+          setCount={setCounts[`${dayId}_${ex.id}`]} onSetCount={n => handleSetCount(ex.id, n)}
+          picker={pickerFor(ex, e => setExtras(list => list.map(x => (x.slotId === ex.slotId ? { ...e, slotId: ex.slotId } : x))))}
+          onRemove={() => setExtras(list => list.filter(x => x.slotId !== ex.slotId))} />
+      ))}
 
-      <ExercisePicker current={null} pool={pool} excludeIds={allExercises.map(e => e.id)}
-        onSelect={handleAddExtra} onAddCustom={handleAddCustom} variant="add"
-        placeholder="+ Add exercise to workout" />
+      <ExercisePicker {...pickerFor(null, e => setExtras(list => [...list, { ...e, slotId: `extra_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` }]))} />
 
       <button onClick={completeWorkout} disabled={loggedCount === 0}
         style={{
@@ -922,7 +736,7 @@ function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLo
 
       {completeOpen && (
         <CompleteWorkoutModal
-          nextUp={nextUp}
+          nextUp={nextUp} onUndo={legacy ? null : undoComplete}
           meta={{ dayName: day.name, focus: day.focus, weekLabel: legacy ? wave.label : `Week ${planWeek + 1}`, phase: legacy ? wave.phase : `${stage.name} (main lift: ${wave.phase})` }}
           dayId={dayId} exercises={allExercises} logs={logs} onClose={() => { setCompleteOpen(false); setPinnedSlot(null); window.scrollTo(0, 0); }} />
       )}
@@ -949,7 +763,7 @@ function AnalyticsView({ onBack, logs, cycle = 1, heading = "Analytics", allTime
     if (!allTime) return;
     (async () => {
       try {
-        const rows = await sb("workout_logs?select=log_key,weight,logged_at&order=logged_at.asc", { method: "GET" });
+        const rows = await sbAll(`workout_logs?select=log_key,weight,logged_at&${SETS_ONLY}`);
         setHistoryRows(rows || []);
       } catch (e) { console.error(e); setHistoryRows([]); }
     })();
@@ -1014,8 +828,10 @@ function AnalyticsView({ onBack, logs, cycle = 1, heading = "Analytics", allTime
   const prs = {};
   lifts.forEach(lift => {
     let pr = PROGRAM.maxes[lift];
-    Object.entries(logs).forEach(([k, v]) => {
-      if (liftOf(k) === lift && v?.weight && parseFloat(v.weight) > pr) pr = parseFloat(v.weight);
+    // Records count every cycle, not just the current one.
+    const all = [...Object.entries(logs), ...(historyRows || []).map(r => [r.log_key, r])];
+    all.forEach(([k, v]) => {
+      if (v?.weight && parseFloat(v.weight) > pr && liftOf(k) === lift) pr = parseFloat(v.weight);
     });
     prs[lift] = pr;
   });
@@ -1097,8 +913,43 @@ function AnalyticsView({ onBack, logs, cycle = 1, heading = "Analytics", allTime
   );
 }
 
-function SettingsView({ plan, onPlan, cycle, onBack, onStartNewCycle, onHistory }) {
+// Every set from every cycle as a spreadsheet file.
+async function exportSets(customExercises) {
+  const rows = await sbAll(`workout_logs?select=log_key,weight,reps,cycle,logged_at&${SETS_ONLY}`);
+  const names = Object.fromEntries([...EXERCISE_LIBRARY, ...PROGRAM.days.flatMap(d => d.exercises), ...customExercises].map(e => [e.id, e]));
+  const dayNames = Object.fromEntries(PROGRAM.days.map(d => [d.id, d.name]));
+  const lines = [["Date", "Cycle", "Week", "Day", "Exercise", "Set", "Weight (lbs)", "Amount", "Unit"]];
+  rows.filter(hasData).sort((a, b) => a.logged_at.localeCompare(b.logged_at)).forEach(r => {
+    const m = r.log_key.match(/^(?:c\d+_)?([a-z]+\d)_w(\d+)_(.+)_(heavy|work)_(\d+)$/);
+    if (!m) return;
+    const w = +m[2], ex = names[m[3]];
+    const d = new Date(r.logged_at);
+    lines.push([d.toLocaleDateString("en-CA"), r.cycle, w >= PLAN_WEEK_BASE ? `Plan week ${w - PLAN_WEEK_BASE + 1}` : `Original week ${w + 1}`,
+      dayNames[m[1]] || m[1], ex?.name || m[3], m[4] === "heavy" ? "Heavy" : +m[5] + 1, r.weight || "", r.reps || "", ex?.unit || "reps"]);
+  });
+  const csv = lines.map(l => l.map(v => {
+    const t = String(v).replace(/^[=+@-]/, "'$&"); // stop spreadsheets running a name as a formula
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  }).join(",")).join("\n");
+  const file = new File(["\ufeff" + csv], `workouts-${today()}.csv`, { type: "text/csv" });
+  if (/iPhone|iPad|Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+function SettingsView({ plan, onPlan, prefs, onPrefs, cycle, onBack, onStartNewCycle, onHistory }) {
   const [confirming, setConfirming] = useState(false);
+  const [exporting, setExporting] = useState(null);
+  const everyWeek = Object.entries(prefs.alwaysSwaps);
+  const nameOf = (id) => [...PROGRAM.days.flatMap(d => d.exercises), ...EXERCISE_LIBRARY].find(e => e.id === id)?.name || id;
+  const runExport = async () => {
+    setExporting("Preparing…");
+    try { await exportSets(prefs.customExercises); setExporting(null); }
+    catch (e) { console.error(e); setExporting("Couldn't get your data. Check your connection and try again."); }
+  };
 
   return (
     <div>
@@ -1121,6 +972,25 @@ function SettingsView({ plan, onPlan, cycle, onBack, onStartNewCycle, onHistory 
           <option value="off">Off (original 6-week program)</option>
         </select>
       </div>
+
+      {everyWeek.length > 0 && (
+        <div style={{ background: "var(--bg-secondary)", borderRadius: 12, padding: "0.875rem 1rem", marginBottom: "1.5rem" }}>
+          <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 4 }}>Swaps used every week</div>
+          {everyWeek.map(([id, ex]) => (
+            <div key={id} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 14, padding: "6px 0", color: "var(--text-primary)" }}>
+              <span>{nameOf(id)} → {ex.name}</span>
+              <button aria-label={`Stop swapping ${nameOf(id)}`} onClick={() => onPrefs(p => { const every = { ...p.alwaysSwaps }; delete every[id]; return { ...p, alwaysSwaps: every }; })}
+                style={{ background: "none", border: "none", padding: 0, color: "#378ADD", fontSize: 13, cursor: "pointer" }}>Remove</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <button onClick={runExport}
+        style={{ width: "100%", padding: "12px 0", borderRadius: 12, border: "0.5px solid var(--border)", background: "var(--bg-primary)", color: "var(--text-primary)", fontSize: 14, fontWeight: 500, cursor: "pointer" }}>
+        Download my workout data
+      </button>
+      <div role="status" style={{ fontSize: 12, color: "var(--text-secondary)", margin: "6px 0 1.5rem" }}>{exporting || "Every set you've logged, as a spreadsheet file."}</div>
 
       <button onClick={() => setConfirming(true)}
         style={{ width: "100%", padding: "14px 0", borderRadius: 12, border: "none", background: "#D85A30", color: "#fff", fontSize: 15, fontWeight: 500, cursor: "pointer", marginBottom: "0.5rem" }}>
@@ -1166,7 +1036,7 @@ function HistoryView({ currentCycle, onBack }) {
   useEffect(() => {
     (async () => {
       try {
-        const rows = await sb(`workout_logs?select=cycle,logged_at&cycle=neq.${currentCycle}&log_key=neq.${PLAN_KEY}&order=logged_at.asc`, { method: "GET" });
+        const rows = await sbAll(`workout_logs?select=cycle,logged_at&cycle=neq.${currentCycle}&${SETS_ONLY}`);
         const byCycle = {};
         (rows || []).forEach(r => {
           if (!byCycle[r.cycle]) byCycle[r.cycle] = { cycle: r.cycle, first: r.logged_at, last: r.logged_at, count: 0 };
@@ -1183,7 +1053,7 @@ function HistoryView({ currentCycle, onBack }) {
     setSelected(c);
     setSelectedLogs(null);
     try {
-      const data = await sb(`workout_logs?select=log_key,weight,reps&cycle=eq.${c}`, { method: "GET" });
+      const data = await sbAll(`workout_logs?select=log_key,weight,reps&cycle=eq.${c}&${SETS_ONLY}`);
       const parsed = {};
       (data || []).forEach(r => { parsed[r.log_key] = { weight: r.weight, reps: r.reps }; });
       setSelectedLogs(parsed);
@@ -1236,64 +1106,14 @@ function HistoryView({ currentCycle, onBack }) {
   );
 }
 
-function HomeView({ onWorkout, onAnalytics, theme, toggleTheme }) {
-  const phaseColors = PHASE_COLORS;
-  return (
-    <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "2rem" }}>
-        <div>
-          <div style={{ fontSize: 24, fontWeight: 500, letterSpacing: "-0.5px", color: "var(--text-primary)" }}>Powerbuilding</div>
-          <div style={{ fontSize: 14, color: "var(--text-secondary)", marginTop: 4 }}>6-week push / pull / legs</div>
-        </div>
-        <button onClick={toggleTheme} title="Toggle theme"
-          style={{ padding: "8px 12px", borderRadius: 20, border: "0.5px solid var(--border)", background: "var(--bg-secondary)", cursor: "pointer", fontSize: 18, lineHeight: 1 }}>
-          {theme === "light" ? "🌙" : "☀️"}
-        </button>
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: "1.5rem" }}>
-        <button onClick={onWorkout} style={{ padding: "1.25rem", borderRadius: 14, border: "0.5px solid var(--border)", background: "var(--bg-primary)", cursor: "pointer", textAlign: "left" }}>
-          <div style={{ fontSize: 22, marginBottom: 6 }}>🏋️</div>
-          <div style={{ fontWeight: 500, fontSize: 15, color: "var(--text-primary)" }}>Start Workout</div>
-          <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 3 }}>Log sets & reps</div>
-        </button>
-        <button onClick={onAnalytics} style={{ padding: "1.25rem", borderRadius: 14, border: "0.5px solid var(--border)", background: "var(--bg-primary)", cursor: "pointer", textAlign: "left" }}>
-          <div style={{ fontSize: 22, marginBottom: 6 }}>📊</div>
-          <div style={{ fontWeight: 500, fontSize: 15, color: "var(--text-primary)" }}>Analytics</div>
-          <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 3 }}>Progress & PRs</div>
-        </button>
-      </div>
-
-      <div style={{ fontWeight: 500, fontSize: 14, marginBottom: 10, color: "var(--text-secondary)" }}>Program overview</div>
-      {PROGRAM.weeks.map((wk, i) => {
-        const days = getWeekDays(i);
-        return (
-          <div key={i} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderBottom: "0.5px solid var(--border)" }}>
-            <div style={{ width: 36, height: 36, borderRadius: 10, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 500, background: phaseColors[wk.phase] + "1a", color: phaseColors[wk.phase] }}>{i + 1}</div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 500, color: "var(--text-primary)" }}>{wk.label} — {wk.phase}</div>
-              <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {days.map(d => d.name).join(" · ")}
-              </div>
-            </div>
-          </div>
-        );
-      })}
-
-      <div style={{ marginTop: "1.5rem", marginBottom: "2rem" }}>
-        <div style={{ fontWeight: 500, fontSize: 14, marginBottom: 10, color: "var(--text-secondary)" }}>Your maxes</div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 8 }}>
-          {[["Squat", 365, "#378ADD"], ["Bench", 315, "#D85A30"], ["Deadlift", 405, "#1D9E75"]].map(([name, val, col]) => (
-            <div key={name} style={{ background: "var(--bg-secondary)", borderRadius: 10, padding: "0.75rem", textAlign: "center" }}>
-              <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>{name}</div>
-              <div style={{ fontSize: 18, fontWeight: 500, color: col, marginTop: 2 }}>{val}</div>
-              <div style={{ fontSize: 11, color: "var(--text-tertiary)" }}>lbs</div>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
+const EMPTY_PREFS = { customExercises: [], swaps: {}, alwaysSwaps: {}, extraExercises: {}, setCounts: {}, updatedAt: 0 };
+// Earlier versions kept these in separate, device-only keys.
+function localPrefs() {
+  const saved = loadJSON("pb_prefs", null);
+  if (saved) return { ...EMPTY_PREFS, ...saved };
+  const old = { customExercises: loadJSON("pb_customExercises", []), swaps: loadJSON("pb_swaps", {}), extraExercises: loadJSON("pb_extraExercises", {}) };
+  const any = old.customExercises.length || Object.keys(old.swaps).length || Object.keys(old.extraExercises).length;
+  return { ...EMPTY_PREFS, ...old, updatedAt: any ? 1 : 0 };
 }
 
 export default function App() {
@@ -1302,149 +1122,131 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState(null);
   const [theme, setTheme] = useState(() => localStorage.getItem("pb_theme") || "light");
-  const [cycle, setCycle] = useState(() => {
-    const saved = parseInt(localStorage.getItem("pb_cycle"));
-    return isNaN(saved) ? 1 : saved;
-  });
-  const saveTimers = useRef({});
-  // Saved here and in Supabase, so every device opens on the same week.
+  const [cycle, setCycle] = useState(() => parseInt(localStorage.getItem("pb_cycle")) || 1);
+  // Plan progress and swaps are kept here and in Supabase, so every device matches.
   const [plan, setPlan] = useState(() => loadJSON("pb_plan", null));
-  const planTimer = useRef(null);
-  const storePlan = (p) => { localStorage.setItem("pb_plan", JSON.stringify(p)); setPlan(p); };
-  const onPlan = (change) => setPlan(prev => {
-    const nextPlan = { ...change(prev), updatedAt: Date.now() };
-    localStorage.setItem("pb_plan", JSON.stringify(nextPlan));
-    return nextPlan;
-  });
-  useEffect(() => {
-    if (!plan?.updatedAt || !ready) return;
-    clearTimeout(planTimer.current);
-    planTimer.current = setTimeout(() => {
-      sb("workout_logs?on_conflict=log_key", {
-        method: "POST",
-        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify({ log_key: PLAN_KEY, weight: null, reps: JSON.stringify(plan), cycle }),
-      }).catch(e => console.error(e));
-    }, 600);
-  }, [plan, cycle, ready]);
+  const [prefs, setPrefs] = useState(localPrefs);
 
   // Apply theme variables whenever theme changes
   useEffect(() => {
-    const vars = theme === "light" ? LIGHT : DARK;
-    applyTheme(vars);
+    applyTheme(theme === "light" ? LIGHT : DARK);
     localStorage.setItem("pb_theme", theme);
   }, [theme]);
-
-  useEffect(() => { initDB(); }, []);
-
   const toggleTheme = () => setTheme(t => t === "light" ? "dark" : "light");
 
-  // Newest saved plan wins. With none saved, start one that carries on from the
-  // last workout logged in the original weeks.
-  const initPlan = async (loadedLogs) => {
-    const local = loadJSON("pb_plan", null);
-    let remote = null;
-    try {
-      const rows = await sb(`workout_logs?select=reps&log_key=eq.${PLAN_KEY}`, { method: "GET" });
-      if (rows?.[0]?.reps) remote = JSON.parse(rows[0].reps);
-    } catch (e) { console.error(e); }
-    const newest = [remote, local].filter(p => p?.weeks?.length).sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    if (newest) return storePlan(newest);
-    const old = loadJSON("pb_backPlan", null); // first version: stage only
-    const off = old?.stage === "off";
-    const created = createPlan({ ...resumePoint(loadedLogs, PROGRAM.days.map(d => d.id)), stage: getStage(old?.stage)?.id, now: Date.now() });
-    storePlan({ ...created, off, days: Object.fromEntries(Object.entries(old?.days || {}).filter(([, s]) => s !== "off")) });
-  };
+  useEffect(() => { initDB(); return startSync(); }, []);
+
+  // Home Screen apps can stay open for days. Start fresh on a new day, so the
+  // next workout and anything logged on another device show up.
+  useEffect(() => {
+    const openedOn = today();
+    const check = () => { if (document.visibilityState === "visible" && today() !== openedOn) window.location.reload(); };
+    document.addEventListener("visibilitychange", check);
+    return () => document.removeEventListener("visibilitychange", check);
+  }, []);
+
+  const synced = (setState) => (change) => setState(prev => ({ ...change(prev), guess: undefined, updatedAt: Date.now() }));
+  const sentAt = useRef({ plan: 0, prefs: 0 }); // newest version sent to Supabase
+  const onPlan = synced(setPlan);
+  const onPrefs = synced(setPrefs);
+  useEffect(() => {
+    if (!ready || !plan) return;
+    if (!plan.guess) saveJSON("pb_plan", plan);
+    if (plan.updatedAt > sentAt.current.plan) { sentAt.current.plan = plan.updatedAt; save(PLAN_KEY, { reps: JSON.stringify(plan), cycle }); }
+  }, [plan, ready]);
+  useEffect(() => {
+    if (!ready) return;
+    saveJSON("pb_prefs", prefs);
+    if (prefs.updatedAt > sentAt.current.prefs) { sentAt.current.prefs = prefs.updatedAt; save(PREFS_KEY, { reps: JSON.stringify(prefs), cycle }); }
+  }, [prefs, ready]);
+
+  // Keep a copy of this cycle's sets so the app still works with no signal.
+  useEffect(() => {
+    if (!ready) return;
+    const t = setTimeout(() => saveJSON("pb_logs", { cycle, logs }), 1000);
+    return () => clearTimeout(t);
+  }, [logs, cycle, ready]);
 
   const initDB = async () => {
-    let loaded = {};
+    const localPlan = loadJSON("pb_plan", null);
+    const mine = localPrefs();
+    const cached = loadJSON("pb_logs", null);
+    let current = cycle, loaded = null, remotePlan = null, remotePrefs = null, online = false;
     try {
-      await sb("workout_logs?limit=1", { method: "GET", headers: { Range: "0-0" } });
-      const resolvedCycle = await resolveCycle();
-      loaded = await loadLogs(resolvedCycle);
-    } catch {
-      setNotice("Running in offline mode — logs will save once deployed to Vercel.");
-    }
-    await initPlan(loaded);
-    setReady(true);
-  };
-
-  // Current cycle is whichever is higher: what this device remembers, or the
-  // highest cycle any device has actually logged a set under (keeps multiple
-  // devices in sync once a new cycle has at least one log).
-  const resolveCycle = async () => {
-    try {
-      const rows = await sb("workout_logs?select=cycle&order=cycle.desc&limit=1", { method: "GET" });
-      const dbMax = rows?.[0]?.cycle || 1;
-      const resolved = Math.max(dbMax, cycle);
-      setCycle(resolved);
-      localStorage.setItem("pb_cycle", resolved);
-      return resolved;
+      // Current cycle is whichever is higher: what this device remembers, or the
+      // highest cycle any device has logged a set under.
+      const top = await sb(`workout_logs?select=cycle&order=cycle.desc&limit=1`);
+      current = Math.max(top?.[0]?.cycle || 1, cycle);
+      let rows;
+      [rows, remotePlan, remotePrefs] = await Promise.all([
+        sbAll(`workout_logs?select=log_key,weight,reps&cycle=eq.${current}&${SETS_ONLY}`), readState(PLAN_KEY), readState(PREFS_KEY)]);
+      loaded = Object.fromEntries(rows.map(r => [r.log_key, { weight: r.weight, reps: r.reps }]));
+      online = true;
     } catch (e) {
-      console.error(e);
-      return cycle;
+      console.warn("Starting offline", e);
+      if (cached?.cycle === current) loaded = cached.logs;
+      else setNotice("Couldn't reach your saved workouts. You can still log sets, and they'll sync when you're back online.");
     }
-  };
+    // Sets still waiting to upload are newer than anything in Supabase.
+    const merged = { ...loaded, ...pendingSets(current) };
 
-  const loadLogs = async (forCycle) => {
-    try {
-      const data = await sb(`workout_logs?select=log_key,weight,reps&cycle=eq.${forCycle}`, { method: "GET" });
-      if (data) {
-        const parsed = {};
-        data.filter(r => r.log_key !== PLAN_KEY).forEach(r => { parsed[r.log_key] = { weight: r.weight, reps: r.reps }; });
-        setLogs(parsed);
-        return parsed;
-      }
-    } catch (e) { console.error(e); }
-    return {};
+    // Newest copy wins. An older one waiting to upload must not overwrite it.
+    if (remotePlan?.updatedAt > (localPlan?.updatedAt || 0)) dropPending(PLAN_KEY);
+    if (remotePrefs?.updatedAt > mine.updatedAt) dropPending(PREFS_KEY);
+    sentAt.current = { plan: remotePlan?.updatedAt || 0, prefs: remotePrefs?.updatedAt || 0 };
+
+    let best = [remotePlan, localPlan].filter(p => p?.weeks?.length).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (!best) {
+      // First time: carry on from the last workout logged in the original weeks.
+      const old = loadJSON("pb_backPlan", null);
+      best = { ...createPlan({ ...resumePoint(merged, PROGRAM.days.map(d => d.id)), stage: getStage(old?.stage)?.id }), off: old?.stage === "off",
+        days: Object.fromEntries(Object.entries(old?.days || {}).filter(([, s]) => s !== "off")) };
+      // Without the history there's no knowing where to resume, so don't keep this guess.
+      if (!online && !cached) best.guess = true;
+    }
+    localStorage.setItem("pb_cycle", current);
+    setCycle(current); setLogs(merged); setPlan(best);
+    setPrefs(remotePrefs && remotePrefs.updatedAt > mine.updatedAt ? { ...EMPTY_PREFS, ...remotePrefs } : mine);
+    setReady(true);
   };
 
   const onLog = (key, val) => {
     setLogs(prev => ({ ...prev, [key]: val }));
-    clearTimeout(saveTimers.current[key]);
-    saveTimers.current[key] = setTimeout(async () => {
-      try {
-        await sb("workout_logs?on_conflict=log_key", {
-          method: "POST",
-          headers: { Prefer: "resolution=merge-duplicates,return=representation" },
-          body: JSON.stringify({ log_key: key, weight: val.weight || null, reps: val.reps || null, cycle }),
-        });
-      } catch (e) { console.error(e); }
-    }, 600);
+    save(key, { weight: val.weight, reps: val.reps, cycle });
   };
 
   const startNewCycle = () => {
     const newCycle = cycle + 1;
     localStorage.setItem("pb_cycle", newCycle);
     localStorage.setItem("pb_weekIdx", 0);
-    onPlan(p => ({ ...createPlan(), off: p.off }));
     setCycle(newCycle);
+    onPlan(p => ({ ...createPlan(), off: p.off }));
     setLogs({});
     setView("workout");
   };
 
   return (
-    <div style={{ maxWidth: 480, margin: "0 auto", padding: "1.5rem 1rem", minHeight: "100vh", fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" }}>
+    <div style={{ maxWidth: 480, margin: "0 auto", padding: "1.5rem 1rem 6.5rem", minHeight: "100vh", fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" }}>
       {notice && (
-        <div style={{ background: "#FFF8E6", border: "0.5px solid #FAC775", borderRadius: 10, padding: "0.75rem 1rem", marginBottom: "1rem", fontSize: 13, color: "#854F0B" }}>
-          ℹ️ {notice}
+        <div role="status" style={{ background: "#FFF8E6", border: "0.5px solid #FAC775", borderRadius: 10, padding: "0.75rem 1rem", marginBottom: "1rem", fontSize: 13, color: "#854F0B" }}>
+          {notice}
         </div>
       )}
+      {!ready && <div style={{ fontSize: 14, color: "var(--text-secondary)", padding: "2rem 0", textAlign: "center" }}>Loading your workouts…</div>}
       {ready && (
         <>
-          {view === "home" && <HomeView onWorkout={() => setView("workout")} onAnalytics={() => setView("analytics")} theme={theme} toggleTheme={toggleTheme} />}
           {view === "workout" && (
-            <WorkoutView key={cycle} plan={plan} onPlan={onPlan} onBack={() => setView("home")} onAnalytics={() => setView("analytics")}
+            <WorkoutView key={cycle} plan={plan} onPlan={onPlan} prefs={prefs} onPrefs={onPrefs} onAnalytics={() => setView("analytics")}
               onSettings={() => setView("settings")} logs={logs} onLog={onLog} theme={theme} toggleTheme={toggleTheme} cycle={cycle} />
           )}
           {view === "analytics" && <AnalyticsView onBack={() => setView("workout")} logs={logs} cycle={cycle} allTime />}
           {view === "settings" && (
-            <SettingsView plan={plan} onPlan={onPlan} cycle={cycle} onBack={() => setView("workout")} onStartNewCycle={startNewCycle} onHistory={() => setView("history")} />
+            <SettingsView plan={plan} onPlan={onPlan} prefs={prefs} onPrefs={onPrefs} cycle={cycle} onBack={() => setView("workout")} onStartNewCycle={startNewCycle} onHistory={() => setView("history")} />
           )}
           {view === "history" && <HistoryView currentCycle={cycle} onBack={() => setView("settings")} />}
+          {view === "workout" && <RestTimer />}
         </>
       )}
-      {ready && view === "workout" && <FloatingTimer />}
     </div>
   );
 }

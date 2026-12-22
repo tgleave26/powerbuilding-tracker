@@ -14,7 +14,8 @@ CREATE TABLE workout_logs (
   log_key TEXT UNIQUE NOT NULL,
   weight TEXT,
   reps TEXT,
-  logged_at TIMESTAMPTZ DEFAULT NOW()
+  logged_at TIMESTAMPTZ DEFAULT NOW(),
+  cycle INTEGER NOT NULL DEFAULT 1
 );
 ```
 
@@ -52,6 +53,7 @@ Open http://localhost:5173 in your browser.
 2. Go to vercel.com → New Project → Import your repo
 3. Framework preset: **Vite**
 4. Add the same two environment variables from Step 2 under **Environment Variables**
+   - For timer alerts, also add `VAPID_PRIVATE_KEY`. It must pair with the public key in `src/pushKey.mjs` (`npx web-push generate-vapid-keys` makes a new pair)
 5. Click Deploy — done!
 
 ---
@@ -64,8 +66,11 @@ Open http://localhost:5173 in your browser.
 - RPE targets for all accessories
 - One timeline: the back strength stages and the powerbuilding waves share a single week count (see `src/backPlan.js`). The app opens on your next workout, and stages change at the end of a week once the criteria are met
 - Plan progress is saved in the `plan_state` row of `workout_logs`, so it syncs across devices
-- Add Set button on every exercise
-- Rest timer: 90s or 3 min
+- Add or remove sets on every exercise
+- Searchable library of 170+ exercises, with one-time or every-week swaps
+- Rest timer with phone alerts that arrive while the phone is locked (`api/timer.mjs`)
+- Works with no signal: sets are queued on the device and sync later
+- Download every logged set as a CSV from Program settings
 - All sets logged to Supabase (syncs across devices)
 - Previous weight shown on each set
 - Analytics page with PR detection and progress charts

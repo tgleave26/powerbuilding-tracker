@@ -16,16 +16,16 @@ const BACK_EXERCISES = {
   suitcase:       { name: "Suitcase Carry", sets: 3, unit: "yards", target: "3 sets · 30–40 yards per side", note: "One dumbbell or kettlebell, stay tall. Log yards per side." },
   pallof:         { name: "Pallof Press", sets: 3, target: "3 sets · 10 per side", note: "Don't let the cable twist you." },
   deadbug:        { name: "Dead Bug", sets: 3, bodyweight: true, target: "3 sets · 8 per side", note: "Lower back stays pressed down." },
-  kb_dl:          { name: "Kettlebell Deadlift", sets: 3, suggested: 35, target: "3 sets · 8 reps, light", note: "Start around 35 lbs. Leave at least 3 reps in reserve." },
-  trap_bar_pull:  { name: "Trap Bar or Block Pull", sets: 3, suggested: 165, target: "3 sets · 5 reps", note: "Start around 165 lbs, about 40% of your deadlift max. Leave 3 reps in reserve." },
+  kb_dl:          { loadsBack: true, name: "Kettlebell Deadlift", sets: 3, suggested: 35, target: "3 sets · 8 reps, light", note: "Start around 35 lbs. Leave at least 3 reps in reserve." },
+  trap_bar_pull:  { loadsBack: true, name: "Trap Bar or Block Pull", sets: 3, suggested: 165, target: "3 sets · 5 reps", note: "Start around 165 lbs, about 40% of your deadlift max. Leave 3 reps in reserve." },
   ab_wheel:       { name: "Ab Wheel", sets: 3, bodyweight: true, target: "3 sets · 6–10 reps", note: "From your knees. Stop before your back sags." },
   chest_row:      { name: "Chest-Supported Row", sets: 3, target: "3 sets · 8–12 reps", note: "Chest stays on the pad. Replaces bent-over rows." },
   split_squat:    { name: "Split Squat", sets: 3, bodyweight: true, target: "3 sets · 8–10 per side", note: "Only if pain-free. Start with bodyweight." },
   goblet_sq:      { name: "Goblet Squat", sets: 3, target: "3 sets · 8–10 reps", note: "Only as deep as you can keep your back flat." },
-  light_sq:       { name: "Back Squat (light)", sets: 3, suggested: 185, target: "3 sets · 5 reps", note: "Start around 185 lbs, about half your max. Leave 3 reps in reserve." },
+  light_sq:       { loadsBack: true, name: "Back Squat (light)", sets: 3, suggested: 185, target: "3 sets · 5 reps", note: "Start around 185 lbs, about half your max. Leave 3 reps in reserve." },
   seated_press:   { name: "Seated DB Press", sets: 3, target: "3 sets · 8–12 reps", note: "Back against the pad." },
-  light_rdl:      { name: "RDL (light)", sets: 3, suggested: 95, target: "3 sets · 8 reps", note: "Skip for the first 4 weeks of this stage. Then start around 95 lbs." },
-  return_dl:      { name: "Deadlift (building back)", sets: 3, target: "3 sets · 5 reps", note: "Start at your last trap bar weight or lighter. Add at most 5% a week, leave 3 reps in reserve." },
+  light_rdl:      { loadsBack: true, name: "RDL (light)", sets: 3, suggested: 95, target: "3 sets · 8 reps", note: "Skip for the first 4 weeks of this stage. Then start around 95 lbs." },
+  return_dl:      { loadsBack: true, name: "Deadlift (building back)", sets: 3, target: "3 sets · 5 reps", note: "Start at your last trap bar weight or lighter. Add at most 5% a week, leave 3 reps in reserve." },
 };
 
 const BACK_EXERCISE = (id) => ({ id, ...BACK_EXERCISES[id] });
@@ -156,7 +156,6 @@ export function stageExercises(stage, day, library) {
 // Plan weeks are stored as _w6, _w7, ... so they never collide with sets logged
 // in the original weeks 1-6 (_w0 to _w5) of the same cycle.
 export const PLAN_WEEK_BASE = 6;
-export const PLAN_KEY = "plan_state";
 const DAYS_PER_WEEK = 5;
 const DAY_MS = 86400000;
 
@@ -216,6 +215,9 @@ export function nextWeek(plan, stage, now = Date.now()) {
   return { ...plan, weeks: [...plan.weeks, { stage, startedAt: now, ...(same ? {} : { first: true }) }] };
 }
 
+// Only offered while the new week has nothing logged.
+export const undoWeek = (plan) => (plan.weeks.length > 1 ? { ...plan, weeks: plan.weeks.slice(0, -1) } : plan);
+
 // Changing stage mid-week (a flare-up, or by hand) restarts the count for it.
 export function switchStage(plan, stage, now = Date.now()) {
   const last = plan.weeks[plan.weeks.length - 1];
@@ -229,5 +231,5 @@ export const today = () => {
 };
 
 // Finished if you tapped Complete, or logged sets on an earlier day.
-export const isDayDone = (plan, dayId) =>
-  !!plan.done[dayId] || (!!plan.loggedOn[dayId] && plan.loggedOn[dayId] < today());
+export const isDayDone = (plan, dayId, hasSets) =>
+  !!plan.done[dayId] || (hasSets && !!plan.loggedOn[dayId] && plan.loggedOn[dayId] < today());
