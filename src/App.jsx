@@ -550,9 +550,10 @@ function WorkoutView({ plan, onPlan, prefs, onPrefs, onAnalytics, onSettings, lo
   }, [weekKey, legacy]);
 
   const pool = getFullPool(customExercises);
-  // A logged day keeps the stage it was logged under, so changing stage
-  // mid-week never hides sets.
-  const stage = legacy ? getStage(plan.days[dayId]) : getStage(plan.days[dayId]) || weekStage;
+  // A finished day keeps the stage it was done under. An unfinished one follows
+  // the current stage, so switching stage changes what's left of today too.
+  const unfinished = !legacy && planWeek === currentWeek && !dayDone(day);
+  const stage = legacy ? getStage(plan.days[dayId]) : (!unfinished && getStage(plan.days[dayId])) || weekStage;
   const planned = stageExercises(stage, day, EXERCISE_LIBRARY);
   const daySwaps = swaps[dayId] || {};
   const dayExtras = extraExercises[dayId] || [];
@@ -566,7 +567,16 @@ function WorkoutView({ plan, onPlan, prefs, onPrefs, onAnalytics, onSettings, lo
     return swap && !plannedNames.has(swap.name) && !loggedUnder(ex.id) ? swap : ex;
   };
   const baseExercises = planned.map(resolve);
-  const allExercises = [...baseExercises, ...dayExtras];
+  // Anything logged today that has since been swapped or staged out stays visible.
+  const shown = new Set([...baseExercises, ...dayExtras].map(e => e.id));
+  const leftover = [];
+  Object.entries(logs).forEach(([k, v]) => {
+    const m = hasData(v) && k.startsWith(`${dayId}_`) && k.slice(dayId.length + 1).match(/^(.+)_(?:heavy|work)_\d+$/);
+    if (!m || shown.has(m[1])) return;
+    shown.add(m[1]);
+    leftover.push([...EXERCISE_LIBRARY, ...PROGRAM.days.flatMap(d => d.exercises), ...customExercises].find(e => e.id === m[1]) || { id: m[1], name: m[1].replace(/_/g, " "), sets: 1 });
+  });
+  const allExercises = [...baseExercises, ...dayExtras, ...leftover];
   const loggedCount = countLoggedSets(dayId, allExercises, logs);
 
   const handleLog = (key, val) => {
@@ -578,7 +588,7 @@ function WorkoutView({ plan, onPlan, prefs, onPrefs, onAnalytics, onSettings, lo
   };
   const completeWorkout = () => {
     setPinnedSlot(daySlot);
-    if (!legacy) onPlan(p => ({ ...p, done: { ...p.done, [dayId]: true } }));
+    if (!legacy) onPlan(p => ({ ...p, days: { ...p.days, [dayId]: stage.id }, done: { ...p.done, [dayId]: true } }));
     setCompleteOpen(true);
   };
   const upNext = weekDays.find((d, i) => i !== daySlot && !dayDone(d));
@@ -717,6 +727,12 @@ function WorkoutView({ plan, onPlan, prefs, onPrefs, onAnalytics, onSettings, lo
           setCount={setCounts[`${dayId}_${ex.id}`]} onSetCount={n => handleSetCount(ex.id, n)}
           picker={pickerFor(ex, e => setExtras(list => list.map(x => (x.slotId === ex.slotId ? { ...e, slotId: ex.slotId } : x))))}
           onRemove={() => setExtras(list => list.filter(x => x.slotId !== ex.slotId))} />
+      ))}
+
+      {leftover.length > 0 && <div style={{ fontSize: 13, fontWeight: 500, color: "var(--text-secondary)", margin: "1.25rem 0 0.5rem" }}>Also logged in this workout</div>}
+      {leftover.map(ex => (
+        <ExerciseCard key={`left-${ex.id}-${dayId}`} ex={ex} weekIdx={waveIdx} dayId={dayId} logs={logs} onLog={handleLog}
+          setCount={setCounts[`${dayId}_${ex.id}`]} onSetCount={n => handleSetCount(ex.id, n)} picker={{ ...pickerFor(ex, () => {}), disabled: true }} />
       ))}
 
       <ExercisePicker {...pickerFor(null, e => setExtras(list => [...list, { ...e, slotId: `extra_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` }]))} />

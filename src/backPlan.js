@@ -7,7 +7,7 @@
 // not "kb_deadlift"), because "Prev" weights are matched by key suffix.
 
 const BACK_EXERCISES = {
-  curlup:         { name: "McGill Curl-Up", sets: 3, bodyweight: true, unit: "holds", target: "3 sets · 5 × 10-sec holds", note: "Hands under your lower back. Lift head and shoulders only slightly." },
+  curlup:         { name: "McGill Curl-Up", sets: 3, bodyweight: true, unit: "holds", target: "3 sets · 5 × 10-sec holds", note: "Hands under your lower back. Lift head and shoulders only slightly. Log how many holds you did." },
   sideplank:      { name: "Side Plank", sets: 3, bodyweight: true, unit: "holds", target: "3 sets · 5 × 10-sec holds per side", note: "From your knees if the full version hurts." },
   birddog:        { name: "Bird Dog", sets: 3, bodyweight: true, unit: "holds", target: "3 sets · 5 × 10-sec holds per side", note: "Hips level, back still." },
   bridge:         { name: "Glute Bridge", sets: 3, bodyweight: true, target: "3 sets · 10–12 reps", note: "Only as high as is comfortable." },
