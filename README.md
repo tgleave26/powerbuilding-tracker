@@ -62,7 +62,8 @@ Open http://localhost:5173 in your browser.
 - 6 training days: Legs 1, Push 1, Pull 1, Legs 2, Push 2, Pull 2
 - Heavy top set + 3 back-off working sets for main lifts
 - RPE targets for all accessories
-- Back strength plan: six stages laid over the regular program (see `src/backPlan.js`), with warm-up, criteria for moving on, and progress chart. Change stage in Program settings
+- One timeline: the back strength stages and the powerbuilding waves share a single week count (see `src/backPlan.js`). The app opens on your next workout, and stages change at the end of a week once the criteria are met
+- Plan progress is saved in the `plan_state` row of `workout_logs`, so it syncs across devices
 - Add Set button on every exercise
 - Rest timer: 90s or 3 min
 - All sets logged to Supabase (syncs across devices)

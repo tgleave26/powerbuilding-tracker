@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
-import { BACK_POOL, BACK_STAGES, WARMUP, getStage, stageExercises } from "./backPlan.js";
+import {
+  BACK_POOL, BACK_STAGES, WARMUP, PLAN_KEY, PLAN_WEEK_BASE, getStage, stageExercises, createPlan, resumePoint,
+  timeline, currentStage, planDayIndexes, daysUntilMove, nextWeek, switchStage, isDayDone, today,
+} from "./backPlan.js";
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_KEY;
@@ -150,6 +153,10 @@ const PHASE_COLORS = {
   "Hypertrophy": "#378ADD",
   "Strength-Hypertrophy": "#1D9E75",
   "Strength/Peaking": "#D85A30",
+};
+
+const STAGE_COLORS = {
+  settle: "#8A6FBF", control: "#378ADD", build: "#1D9E75", reload: "#C98A1B", return: "#D85A30", full: "#5C6B7A",
 };
 
 const getRpe = (weekIdx, exId) => {
@@ -430,14 +437,13 @@ function ExerciseCard({ ex, weekIdx, dayId, logs, onLog, pool, excludeIds, onSwa
   const get = (type, i) => logs[key(type, i)] || {};
   const set = (type, i, val) => onLog(key(type, i), val);
   const prev = (type, i) => {
-    const suffix = `_${ex.id}_${type}_${i}`;
+    const exact = new RegExp(`_w(\\d+)_${ex.id}_${type}_${i}$`);
     let bestWeight = null;
     let bestWeek = -1;
     Object.entries(logs).forEach(([k, v]) => {
       if (!v?.weight) return;
-      if (!k.endsWith(suffix)) return;
       if (k.startsWith(dayId + "_")) return; // skip current session
-      const m = k.match(/_w(\d+)_/);
+      const m = k.match(exact);
       if (!m) return;
       const w = parseInt(m[1]);
       if (w > bestWeek) { bestWeek = w; bestWeight = v.weight; }
@@ -558,7 +564,7 @@ function countLoggedSets(dayId, exercises, logs) {
   return n;
 }
 
-function CompleteWorkoutModal({ meta, dayId, exercises, logs, onClose }) {
+function CompleteWorkoutModal({ meta, dayId, exercises, logs, onClose, nextUp }) {
   const [copied, setCopied] = useState(false);
   const summary = buildWorkoutSummary(meta, dayId, exercises, logs);
   const setsLogged = countLoggedSets(dayId, exercises, logs);
@@ -598,36 +604,75 @@ function CompleteWorkoutModal({ meta, dayId, exercises, logs, onClose }) {
           style={{ width: "100%", padding: "12px 0", borderRadius: 10, border: "none", background: setsLogged === 0 ? "var(--bg-secondary)" : "#378ADD", cursor: setsLogged === 0 ? "not-allowed" : "pointer", fontSize: 14, color: setsLogged === 0 ? "var(--text-tertiary)" : "#fff", fontWeight: 500 }}>
           {copied ? "Copied!" : "Copy summary"}
         </button>
+        {nextUp && <div style={{ fontSize: 13, color: "var(--text-secondary)", textAlign: "center", marginTop: 10 }}>{nextUp}</div>}
       </div>
     </div>
   );
 }
 
-function BackPlanCard({ stage, startedAt, onChange }) {
+function PlanCard({ plan, weekDone, workoutsLeft, onFinishWeek, onSwitchStage }) {
   const [open, setOpen] = useState(false);
   const [checked, setChecked] = useState({});
+  const { stage, weekInStage } = currentStage(plan);
   const idx = BACK_STAGES.indexOf(stage);
   const next = BACK_STAGES[idx + 1];
   const prevStage = BACK_STAGES[idx - 1];
-  const daysIn = Math.max(0, Math.floor((Date.now() - startedAt) / 86400000));
-  const longEnough = daysIn >= stage.minDays;
-  const canAdvance = longEnough && stage.criteria.every((_, i) => checked[i]);
+  const weekNum = plan.weeks.length;
+  const thisWeek = plan.weeks[weekNum - 1];
+  const weekOld = Date.now() - thisWeek.startedAt >= 7 * 86400000;
+  const readyForCheck = next && weekInStage >= stage.minWeeks;
+  const waitDays = daysUntilMove(plan);
+  const canMove = readyForCheck && waitDays === 0 && stage.criteria.every((_, i) => checked[i]);
   const small = { fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.5 };
   const heading = { fontSize: 13, fontWeight: 500, color: "var(--text-primary)", margin: "12px 0 4px" };
+  const btn = (primary, on = true) => ({
+    marginTop: 8, width: "100%", padding: "11px 0", borderRadius: 10, fontSize: 14, fontWeight: 500, cursor: on ? "pointer" : "not-allowed",
+    border: primary ? "none" : "0.5px solid var(--border)", background: primary ? (on ? "#378ADD" : "var(--bg-secondary)") : "transparent",
+    color: primary ? (on ? "#fff" : "var(--text-tertiary)") : "var(--text-primary)",
+  });
+
+  const weekEnd = (
+    <div style={{ borderTop: "0.5px solid var(--border)", marginTop: 12, paddingTop: 4 }}>
+      <div style={heading}>{weekDone ? `Week ${weekNum} done` : `Week ${weekNum}: ${workoutsLeft} workout${workoutsLeft === 1 ? "" : "s"} left`}</div>
+      {!weekDone && <div style={small}>Finish them at your own pace, or skip them and move on.</div>}
+      {readyForCheck ? (
+        <>
+          <div style={small}>Check what's true before moving to {next.name}. If anything isn't, repeat a week of {stage.name}.</div>
+          {stage.criteria.map((c, i) => (
+            <label key={c} style={{ ...small, display: "flex", gap: 8, alignItems: "flex-start", padding: "4px 0", cursor: "pointer" }}>
+              <input type="checkbox" checked={!!checked[i]} onChange={e => setChecked(p => ({ ...p, [i]: e.target.checked }))} style={{ marginTop: 4 }} />
+              <span>{c}</span>
+            </label>
+          ))}
+          {waitDays > 0 && <div style={small}>{next.name} opens in {waitDays} day{waitDays === 1 ? "" : "s"}.</div>}
+          <button disabled={!canMove} onClick={() => onFinishWeek(next.id)} style={btn(true, canMove)}>Start week {weekNum + 1}: {next.name}</button>
+          <button onClick={() => onFinishWeek(stage.id)} style={btn(false)}>Start week {weekNum + 1}: repeat {stage.name}</button>
+        </>
+      ) : (
+        <button onClick={() => onFinishWeek(stage.id)} style={btn(weekDone)}>{weekDone ? "Start" : "Skip to"} week {weekNum + 1}</button>
+      )}
+    </div>
+  );
 
   return (
     <div style={{ background: "var(--bg-primary)", border: "0.5px solid var(--border)", borderRadius: 12, padding: "0.875rem 1rem", marginBottom: "1.25rem" }}>
       <button onClick={() => setOpen(o => !o)} aria-expanded={open}
         style={{ width: "100%", background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: "left", display: "flex", justifyContent: "space-between", gap: 12 }}>
         <span>
-          <span style={{ display: "block", fontSize: 15, fontWeight: 500, color: "var(--text-primary)" }}>Back plan: {stage.name}</span>
+          <span style={{ display: "block", fontSize: 15, fontWeight: 500, color: "var(--text-primary)" }}>
+            {stage.name}: week {weekInStage}{next ? (weekInStage <= stage.planWeeks ? ` of ${stage.planWeeks}` : " (extra week)") : ""}
+          </span>
           <span style={{ display: "block", ...small }}>{stage.summary}</span>
         </span>
-        <span style={{ ...small, whiteSpace: "nowrap" }}>Day {daysIn + 1} {open ? "▴" : "▾"}</span>
+        <span style={{ ...small, whiteSpace: "nowrap" }}>{open ? "Less ▴" : "More ▾"}</span>
       </button>
 
-      <div style={heading}>Warm up first</div>
-      <ul style={{ ...small, paddingLeft: 18 }}>{WARMUP.map(w => <li key={w}>{w}</li>)}</ul>
+      {!weekDone && (
+        <>
+          <div style={heading}>Warm up first</div>
+          <ul style={{ ...small, paddingLeft: 18 }}>{WARMUP.map(w => <li key={w}>{w}</li>)}</ul>
+        </>
+      )}
 
       {open && (
         <>
@@ -640,61 +685,34 @@ function BackPlanCard({ stage, startedAt, onChange }) {
             <li>See a doctor for pain down a leg, or leg numbness, tingling or weakness.</li>
             <li>Go to the ER for bladder or bowel trouble, groin numbness, or severe or worsening leg weakness.</li>
           </ul>
-
-          {next && (
+          {next && stage.criteria.length > 0 && !(weekDone || weekOld) && (
             <>
-              <div style={heading}>Before moving to {next.name}</div>
-              {stage.minDays > 0 && (
-                <div style={small}>{longEnough ? "✓ " : ""}At least {stage.minDays / 7} weeks in this stage{longEnough ? "" : ` (${stage.minDays - daysIn} days to go)`}</div>
-              )}
-              {stage.criteria.map((c, i) => (
-                <label key={c} style={{ ...small, display: "flex", gap: 8, alignItems: "flex-start", padding: "4px 0", cursor: "pointer" }}>
-                  <input type="checkbox" checked={!!checked[i]} onChange={e => setChecked(p => ({ ...p, [i]: e.target.checked }))} style={{ marginTop: 4 }} />
-                  <span>{c}</span>
-                </label>
-              ))}
-              <button disabled={!canAdvance} onClick={() => onChange(next.id)}
-                style={{ marginTop: 8, width: "100%", padding: "11px 0", borderRadius: 10, border: "none", fontSize: 14, fontWeight: 500, cursor: canAdvance ? "pointer" : "not-allowed", background: canAdvance ? "#378ADD" : "var(--bg-secondary)", color: canAdvance ? "#fff" : "var(--text-tertiary)" }}>
-                Move to {next.name}
-              </button>
+              <div style={heading}>What gets you to {next.name}</div>
+              <ul style={{ ...small, paddingLeft: 18 }}>{stage.criteria.map(c => <li key={c}>{c}</li>)}</ul>
             </>
           )}
-          {prevStage && (
-            <button onClick={() => onChange(prevStage.id)}
-              style={{ marginTop: 8, width: "100%", padding: "10px 0", borderRadius: 10, border: "0.5px solid var(--border)", background: "transparent", fontSize: 14, cursor: "pointer", color: "var(--text-primary)" }}>
-              Flared up? Go back to {prevStage.name}
-            </button>
-          )}
+          {prevStage && <button onClick={() => onSwitchStage(prevStage.id)} style={btn(false)}>Flared up? Go back to {prevStage.name}</button>}
         </>
       )}
+
+      {(weekDone || weekOld) && weekEnd}
     </div>
   );
 }
 
-// Which stage a given day should show. Days logged before the plan started keep
-// their original exercises, and days logged during it keep the stage they used,
-// so changing stage never hides sets you've already logged.
-function stageIdForDay(dayId, backPlan, logs) {
-  if (backPlan.days[dayId]) return backPlan.days[dayId];
-  const logged = Object.entries(logs).filter(([k, v]) => k.startsWith(`${dayId}_`) && (v?.weight || v?.reps));
-  if (logged.length === 0) return backPlan.stage;
-  const usedPlan = logged.some(([k]) => BACK_POOL.some(e => k.startsWith(`${dayId}_${e.id}_`)));
-  return usedPlan ? backPlan.stage : "off";
-}
+function WorkoutView({ plan, onPlan, onBack, onAnalytics, onSettings, logs, onLog, theme, toggleTheme, cycle }) {
+  // Original weeks 1-6 of this cycle, for looking back (or as the whole program
+  // when the back plan is switched off).
+  const hasEarlier = Object.keys(logs).some(k => /_w[0-5]_/.test(k));
+  const [showEarlier, setShowEarlier] = useState(false);
+  const legacy = plan.off || showEarlier;
 
-function WorkoutView({ backPlan, onStageChange, onDayStage, onBack, onAnalytics, onSettings, logs, onLog, theme, toggleTheme, cycle }) {
-  const [weekIdx, setWeekIdx] = useState(() => {
-    const saved = parseInt(localStorage.getItem("pb_weekIdx"));
-    return isNaN(saved) ? 0 : Math.min(saved, PROGRAM.weeks.length - 1);
-  });
-  const [daySlot, setDaySlot] = useState(() => {
-    const saved = parseInt(localStorage.getItem("pb_daySlot"));
-    return isNaN(saved) ? 0 : Math.min(saved, 4);
-  });
-
-  useEffect(() => { localStorage.setItem("pb_weekIdx", weekIdx); }, [weekIdx]);
-  useEffect(() => { localStorage.setItem("pb_daySlot", daySlot); }, [daySlot]);
+  const currentWeek = plan.weeks.length - 1;
+  const [viewWeek, setViewWeek] = useState(null); // null = follow the current week
+  const [oldWeek, setOldWeek] = useState(() => Math.min(parseInt(localStorage.getItem("pb_weekIdx")) || 0, 5));
+  const [pinnedSlot, setPinnedSlot] = useState(null); // null = next workout due
   const [completeOpen, setCompleteOpen] = useState(false);
+  useEffect(() => { localStorage.setItem("pb_weekIdx", oldWeek); }, [oldWeek]);
 
   const [customExercises, setCustomExercises] = useState(() => loadJSON("pb_customExercises", []));
   const [swaps, setSwaps] = useState(() => loadJSON("pb_swaps", {}));
@@ -704,16 +722,41 @@ function WorkoutView({ backPlan, onStageChange, onDayStage, onBack, onAnalytics,
   useEffect(() => { localStorage.setItem("pb_swaps", JSON.stringify(swaps)); }, [swaps]);
   useEffect(() => { localStorage.setItem("pb_extraExercises", JSON.stringify(extraExercises)); }, [extraExercises]);
 
-  const week = PROGRAM.weeks[weekIdx];
-  const weekDays = getWeekDays(weekIdx);
-  const day = weekDays[daySlot];
+  const weeks = timeline(plan);
+  const planWeek = Math.min(viewWeek ?? currentWeek, weeks.length - 1);
+  const isFuture = !legacy && planWeek > currentWeek;
+  const waveIdx = legacy ? oldWeek : weeks[planWeek].wave;
+  const wave = PROGRAM.weeks[waveIdx];
+  const weekKey = legacy ? oldWeek : PLAN_WEEK_BASE + planWeek;
+  const weekStage = legacy ? null : getStage(weeks[planWeek].stage);
+  const weekDays = legacy ? getWeekDays(oldWeek) : planDayIndexes(plan, planWeek).map(i => PROGRAM.days[i]);
+
   // Cycle 1 keeps the original, unprefixed key format for backward compatibility;
   // later cycles get a prefix so their keys never collide with earlier cycles.
-  const dayId = cycle > 1 ? `c${cycle}_${day.id}_w${weekIdx}` : `${day.id}_w${weekIdx}`;
+  const cyclePrefix = cycle > 1 ? `c${cycle}_` : "";
+  const dayIdFor = (d) => `${cyclePrefix}${d.id}_w${weekKey}`;
+  const dayDone = (d) => legacy
+    ? Object.entries(logs).some(([k, v]) => k.startsWith(`${dayIdFor(d)}_`) && (v?.weight || v?.reps))
+    : isDayDone(plan, dayIdFor(d));
+  const doneCount = weekDays.filter(dayDone).length;
+  const nextSlot = weekDays.findIndex(d => !dayDone(d));
+  const daySlot = pinnedSlot ?? (nextSlot < 0 ? weekDays.length - 1 : nextSlot);
+  const day = weekDays[daySlot];
+  const dayId = dayIdFor(day);
+  const weekDone = !legacy && planWeek === currentWeek && nextSlot < 0;
+
+  const goToWeek = (i) => { setPinnedSlot(null); setShowEarlier(false); setViewWeek(i === currentWeek ? null : i); };
+  const finishWeek = (stage) => { onPlan(p => nextWeek(p, stage)); setViewWeek(null); setPinnedSlot(null); window.scrollTo(0, 0); };
+  const stripRef = useRef(null);
+  useEffect(() => {
+    const strip = stripRef.current, el = strip?.querySelector("[aria-current]");
+    if (el) strip.scrollLeft = el.offsetLeft - strip.offsetLeft - strip.clientWidth / 2 + el.clientWidth / 2;
+  }, [weekKey, legacy]);
 
   const pool = getFullPool(customExercises);
-  const stageId = stageIdForDay(dayId, backPlan, logs);
-  const stage = getStage(stageId);
+  // A logged day keeps the stage it was logged under, so changing stage
+  // mid-week never hides sets.
+  const stage = legacy ? getStage(plan.days[dayId]) : getStage(plan.days[dayId]) || weekStage;
   const planned = stageExercises(stage, day, EXERCISE_LIBRARY);
   const daySwaps = swaps[dayId] || {};
   const dayExtras = extraExercises[dayId] || [];
@@ -722,9 +765,19 @@ function WorkoutView({ backPlan, onStageChange, onDayStage, onBack, onAnalytics,
   const loggedCount = countLoggedSets(dayId, allExercises, logs);
 
   const handleLog = (key, val) => {
-    if (backPlan.days[dayId] !== stageId) onDayStage(dayId, stageId);
+    setPinnedSlot(daySlot);
+    if (!legacy && (plan.days[dayId] !== stage.id || plan.loggedOn[dayId] !== today())) {
+      onPlan(p => ({ ...p, days: { ...p.days, [dayId]: stage.id }, loggedOn: { ...p.loggedOn, [dayId]: today() } }));
+    }
     onLog(key, val);
   };
+  const completeWorkout = () => {
+    setPinnedSlot(daySlot);
+    if (!legacy) onPlan(p => ({ ...p, done: { ...p.done, [dayId]: true } }));
+    setCompleteOpen(true);
+  };
+  const upNext = weekDays.find((d, i) => i !== daySlot && !dayDone(d));
+  const nextUp = legacy || planWeek !== currentWeek ? null : upNext ? `Next up: ${upNext.name}` : `That's week ${planWeek + 1} done.`;
   const handleAddCustom = (ex) => {
     setCustomExercises(prev => prev.some(e => e.id === ex.id) ? prev : [...prev, ex]);
   };
@@ -747,7 +800,9 @@ function WorkoutView({ backPlan, onStageChange, onDayStage, onBack, onAnalytics,
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: "1.5rem" }}>
         <div style={{ flex: 1 }}>
           <div style={{ fontWeight: 500, fontSize: 18, color: "var(--text-primary)" }}>Powerbuilding</div>
-          <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>{week.label} · {week.phase}</div>
+          <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+            {legacy ? `${plan.off ? "" : "Earlier: "}${wave.label} · ${wave.phase}` : `Week ${planWeek + 1} · ${weekStage.name}`}
+          </div>
         </div>
         <button onClick={toggleTheme} title="Toggle theme"
           style={{ padding: "8px 10px", borderRadius: 10, border: "0.5px solid var(--border)", background: "var(--bg-secondary)", cursor: "pointer", fontSize: 16, lineHeight: 1 }}>
@@ -761,30 +816,46 @@ function WorkoutView({ backPlan, onStageChange, onDayStage, onBack, onAnalytics,
         </button>
       </div>
 
-      {/* Week selector */}
-      <div style={{ display: "flex", gap: 8, marginBottom: "1rem", overflowX: "auto", paddingBottom: 4 }}>
-        {PROGRAM.weeks.map((wk, i) => (
-          <button key={i} onClick={() => { setWeekIdx(i); setDaySlot(0); }} style={{
-            flexShrink: 0, padding: "6px 14px", borderRadius: 20, cursor: "pointer", fontSize: 13,
-            fontWeight: weekIdx === i ? 500 : 400,
-            border: `1.5px solid ${weekIdx === i ? PHASE_COLORS[wk.phase] : "var(--border)"}`,
-            background: weekIdx === i ? "var(--bg-secondary)" : "transparent",
-            color: weekIdx === i ? PHASE_COLORS[wk.phase] : "var(--text-secondary)",
-          }}>W{i + 1}</button>
-        ))}
+      {/* Week selector: one timeline, colored by stage */}
+      <div ref={stripRef} style={{ display: "flex", gap: 8, marginBottom: 6, overflowX: "auto", paddingBottom: 4 }}>
+        {!plan.off && hasEarlier && (
+          <button onClick={() => { setPinnedSlot(null); setViewWeek(null); setShowEarlier(e => !e); }} style={{
+            flexShrink: 0, padding: "6px 14px", borderRadius: 20, cursor: "pointer", fontSize: 13, background: "transparent",
+            border: "1.5px solid var(--border)", color: "var(--text-secondary)" }}>{showEarlier ? "Back to plan" : "Earlier"}</button>
+        )}
+        {(legacy ? PROGRAM.weeks.map(w => ({ color: PHASE_COLORS[w.phase] })) : weeks.map(w => ({ color: STAGE_COLORS[w.stage] }))).map((w, i) => {
+          const on = legacy ? oldWeek === i : planWeek === i;
+          const done = !legacy && i < currentWeek;
+          return (
+            <button key={i} aria-current={on ? "true" : undefined}
+              onClick={() => legacy ? (setOldWeek(i), setPinnedSlot(null)) : goToWeek(i)} style={{
+                flexShrink: 0, padding: "6px 14px", borderRadius: 20, cursor: "pointer", fontSize: 13,
+                fontWeight: on ? 500 : 400,
+                border: `1.5px solid ${on ? w.color : legacy ? "var(--border)" : w.color + "55"}`,
+                background: on ? "var(--bg-secondary)" : "transparent",
+                color: on ? w.color : "var(--text-secondary)",
+              }}>{done ? "✓ " : ""}W{i + 1}</button>
+          );
+        })}
+      </div>
+      <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: "1rem", display: "flex", justifyContent: "space-between", gap: 8 }}>
+        <span>{doneCount} of 5 workouts done</span>
+        {!legacy && planWeek !== currentWeek && (
+          <button onClick={() => goToWeek(currentWeek)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#378ADD", fontSize: 12 }}>Go to this week</button>
+        )}
       </div>
 
       {/* Day selector — shows 5 rotating days for this week */}
       <div style={{ display: "flex", gap: 8, marginBottom: "1.5rem", overflowX: "auto", paddingBottom: 4 }}>
         {weekDays.map((d, i) => (
-          <button key={i} onClick={() => setDaySlot(i)} style={{
+          <button key={i} onClick={() => setPinnedSlot(i)} style={{
             flexShrink: 0, padding: "8px 14px", borderRadius: 10, cursor: "pointer", fontSize: 13,
             fontWeight: daySlot === i ? 500 : 400,
             border: `1.5px solid ${daySlot === i ? "#378ADD" : "var(--border)"}`,
             background: daySlot === i ? "#E6F1FB" : "transparent",
             color: daySlot === i ? "#185FA5" : "var(--text-secondary)",
           }}>
-            {d.name}
+            {dayDone(d) ? "✓ " : ""}{d.name}
           </button>
         ))}
       </div>
@@ -794,25 +865,29 @@ function WorkoutView({ backPlan, onStageChange, onDayStage, onBack, onAnalytics,
           <div style={{ fontWeight: 500, fontSize: 16, color: "var(--text-primary)" }}>{day.name}</div>
           {day.focus && <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{day.focus}</div>}
         </div>
-        <span style={{ fontSize: 11, padding: "4px 12px", borderRadius: 20, fontWeight: 500, background: PHASE_COLORS[week.phase] + "22", color: PHASE_COLORS[week.phase] }}>
-          {week.phase}
-        </span>
+        {(legacy || planned.some(e => e.isMain)) && (
+          <span style={{ fontSize: 11, padding: "4px 12px", borderRadius: 20, fontWeight: 500, background: PHASE_COLORS[wave.phase] + "22", color: PHASE_COLORS[wave.phase] }}>
+            {legacy ? "" : "Main lift: "}{wave.phase}
+          </span>
+        )}
       </div>
 
-      {getStage(backPlan.stage) && (
-        <BackPlanCard key={backPlan.stage} stage={getStage(backPlan.stage)} startedAt={backPlan.startedAt} onChange={onStageChange} />
+      {!legacy && planWeek === currentWeek && (
+        <PlanCard key={`${currentWeek}-${plan.weeks[currentWeek].stage}`} plan={plan} weekDone={weekDone} workoutsLeft={5 - doneCount}
+          onFinishWeek={finishWeek} onSwitchStage={(s) => { onPlan(p => switchStage(p, s)); setPinnedSlot(null); }} />
       )}
-      {stageId !== backPlan.stage && (
+      {isFuture && (
         <div style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: "0.75rem" }}>
-          Already logged. Showing the exercises you used that day.
+          Coming up. This moves back if you repeat a week.
         </div>
       )}
 
+      <fieldset disabled={isFuture} style={{ border: "none", padding: 0, margin: 0, minWidth: 0, opacity: isFuture ? 0.6 : 1 }}>
       {planned.map(origEx => {
         const ex = daySwaps[origEx.id] || origEx;
         const excludeIds = allExercises.filter(e => e.id !== ex.id).map(e => e.id);
         return (
-          <ExerciseCard key={`${origEx.id}-${weekIdx}-${daySlot}-${stageId}`} ex={ex} weekIdx={weekIdx}
+          <ExerciseCard key={`${origEx.id}-${dayId}-${stage?.id}`} ex={ex} weekIdx={waveIdx}
             dayId={dayId} logs={logs} onLog={handleLog} pool={pool} excludeIds={excludeIds}
             onSwap={newEx => handleSwap(origEx.id, newEx)} onAddCustom={handleAddCustom} />
         );
@@ -821,7 +896,7 @@ function WorkoutView({ backPlan, onStageChange, onDayStage, onBack, onAnalytics,
       {dayExtras.map(ex => {
         const excludeIds = allExercises.filter(e => e.id !== ex.id).map(e => e.id);
         return (
-          <ExerciseCard key={`${ex.slotId}-${weekIdx}-${daySlot}`} ex={ex} weekIdx={weekIdx}
+          <ExerciseCard key={`${ex.slotId}-${dayId}`} ex={ex} weekIdx={waveIdx}
             dayId={dayId} logs={logs} onLog={handleLog} pool={pool} excludeIds={excludeIds}
             onSwap={newEx => handleSwapExtra(ex.slotId, newEx)} onAddCustom={handleAddCustom}
             isExtra onRemove={() => handleRemoveExtra(ex.slotId)} />
@@ -832,7 +907,7 @@ function WorkoutView({ backPlan, onStageChange, onDayStage, onBack, onAnalytics,
         onSelect={handleAddExtra} onAddCustom={handleAddCustom} variant="add"
         placeholder="+ Add exercise to workout" />
 
-      <button onClick={() => setCompleteOpen(true)} disabled={loggedCount === 0}
+      <button onClick={completeWorkout} disabled={loggedCount === 0}
         style={{
           marginTop: "0.75rem", marginBottom: "1.5rem", width: "100%", padding: "14px 0", borderRadius: 12,
           border: "none", cursor: loggedCount === 0 ? "not-allowed" : "pointer",
@@ -843,10 +918,13 @@ function WorkoutView({ backPlan, onStageChange, onDayStage, onBack, onAnalytics,
         {loggedCount === 0 ? "Log a set to complete workout" : `✓ Complete Workout`}
       </button>
 
+      </fieldset>
+
       {completeOpen && (
         <CompleteWorkoutModal
-          meta={{ dayName: day.name, focus: day.focus, weekLabel: week.label, phase: week.phase }}
-          dayId={dayId} exercises={allExercises} logs={logs} onClose={() => setCompleteOpen(false)} />
+          nextUp={nextUp}
+          meta={{ dayName: day.name, focus: day.focus, weekLabel: legacy ? wave.label : `Week ${planWeek + 1}`, phase: legacy ? wave.phase : `${stage.name} (main lift: ${wave.phase})` }}
+          dayId={dayId} exercises={allExercises} logs={logs} onClose={() => { setCompleteOpen(false); setPinnedSlot(null); window.scrollTo(0, 0); }} />
       )}
     </div>
   );
@@ -900,7 +978,7 @@ function AnalyticsView({ onBack, logs, cycle = 1, heading = "Analytics", allTime
         });
         return Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
       })()
-    : PROGRAM.weeks.map((_, wi) => {
+    : Array.from({ length: Math.max(6, ...Object.keys(logs).map(k => +(k.match(/_w(\d+)_/)?.[1] ?? 0) + 1)) }, (_, wi) => {
         const row = { week: `W${wi + 1}` };
         lifts.forEach(lift => {
           let best = null;
@@ -1019,7 +1097,7 @@ function AnalyticsView({ onBack, logs, cycle = 1, heading = "Analytics", allTime
   );
 }
 
-function SettingsView({ backPlan, onStageChange, cycle, onBack, onStartNewCycle, onHistory }) {
+function SettingsView({ plan, onPlan, cycle, onBack, onStartNewCycle, onHistory }) {
   const [confirming, setConfirming] = useState(false);
 
   return (
@@ -1035,11 +1113,12 @@ function SettingsView({ backPlan, onStageChange, cycle, onBack, onStartNewCycle,
       </div>
 
       <div style={{ background: "var(--bg-secondary)", borderRadius: 12, padding: "0.875rem 1rem", marginBottom: "1.5rem" }}>
-        <label htmlFor="back-stage" style={{ fontSize: 12, color: "var(--text-secondary)" }}>Back plan stage</label>
-        <select id="back-stage" value={backPlan.stage} onChange={e => onStageChange(e.target.value)}
+        <label htmlFor="back-stage" style={{ fontSize: 12, color: "var(--text-secondary)" }}>Stage for this week</label>
+        <select id="back-stage" value={plan.off ? "off" : currentStage(plan).stage.id}
+          onChange={e => { const v = e.target.value; onPlan(p => v === "off" ? { ...p, off: true } : { ...switchStage(p, v), off: false }); }}
           style={{ display: "block", width: "100%", marginTop: 6, padding: "8px 10px", borderRadius: 8, border: "0.5px solid var(--border)", background: "var(--bg-primary)", fontSize: 14, color: "var(--text-primary)" }}>
-          {BACK_STAGES.map(s => <option key={s.id} value={s.id}>{s.name} ({s.length})</option>)}
-          <option value="off">Off (original exercises)</option>
+          {BACK_STAGES.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+          <option value="off">Off (original 6-week program)</option>
         </select>
       </div>
 
@@ -1048,7 +1127,7 @@ function SettingsView({ backPlan, onStageChange, cycle, onBack, onStartNewCycle,
         Start New Cycle
       </button>
       <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: "2rem" }}>
-        Resets the program back to Week 1 with blank numbers. Cycle {cycle}'s logged sets are kept, not deleted.
+        Starts the whole plan over at Week 1 of Settle, with blank numbers. Cycle {cycle}'s logged sets are kept, not deleted.
       </div>
 
       <button onClick={onHistory} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-tertiary)", fontSize: 13, padding: 0 }}>
@@ -1060,7 +1139,7 @@ function SettingsView({ backPlan, onStageChange, cycle, onBack, onStartNewCycle,
           <div style={{ background: "var(--bg-primary)", borderRadius: 16, padding: "1.25rem", width: "100%", maxWidth: 360, border: "0.5px solid var(--border)" }}>
             <div style={{ fontWeight: 500, fontSize: 16, color: "var(--text-primary)", marginBottom: 8 }}>Start Cycle {cycle + 1}?</div>
             <div style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 16, lineHeight: 1.5 }}>
-              You'll start back at Week 1 with empty weights. All of Cycle {cycle}'s logged sets stay saved under Past Cycles.
+              The whole plan starts over at Week 1 of Settle, with empty weights. All of Cycle {cycle}'s logged sets stay saved under Past Cycles.
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={() => setConfirming(false)}
@@ -1087,7 +1166,7 @@ function HistoryView({ currentCycle, onBack }) {
   useEffect(() => {
     (async () => {
       try {
-        const rows = await sb(`workout_logs?select=cycle,logged_at&cycle=neq.${currentCycle}&order=logged_at.asc`, { method: "GET" });
+        const rows = await sb(`workout_logs?select=cycle,logged_at&cycle=neq.${currentCycle}&log_key=neq.${PLAN_KEY}&order=logged_at.asc`, { method: "GET" });
         const byCycle = {};
         (rows || []).forEach(r => {
           if (!byCycle[r.cycle]) byCycle[r.cycle] = { cycle: r.cycle, first: r.logged_at, last: r.logged_at, count: 0 };
@@ -1228,14 +1307,26 @@ export default function App() {
     return isNaN(saved) ? 1 : saved;
   });
   const saveTimers = useRef({});
-  // { stage, startedAt, days: { [dayId]: stage used when that day was logged } }
-  const [backPlan, setBackPlan] = useState(() => {
-    const saved = loadJSON("pb_backPlan", null);
-    return saved?.stage ? { days: {}, ...saved } : { stage: BACK_STAGES[0].id, startedAt: Date.now(), days: {} };
+  // Saved here and in Supabase, so every device opens on the same week.
+  const [plan, setPlan] = useState(() => loadJSON("pb_plan", null));
+  const planTimer = useRef(null);
+  const storePlan = (p) => { localStorage.setItem("pb_plan", JSON.stringify(p)); setPlan(p); };
+  const onPlan = (change) => setPlan(prev => {
+    const nextPlan = { ...change(prev), updatedAt: Date.now() };
+    localStorage.setItem("pb_plan", JSON.stringify(nextPlan));
+    return nextPlan;
   });
-  useEffect(() => { localStorage.setItem("pb_backPlan", JSON.stringify(backPlan)); }, [backPlan]);
-  const changeStage = (stage) => setBackPlan(p => p.stage === stage ? p : { ...p, stage, startedAt: Date.now() });
-  const setDayStage = (dayId, stage) => setBackPlan(p => ({ ...p, days: { ...p.days, [dayId]: stage } }));
+  useEffect(() => {
+    if (!plan?.updatedAt || !ready) return;
+    clearTimeout(planTimer.current);
+    planTimer.current = setTimeout(() => {
+      sb("workout_logs?on_conflict=log_key", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ log_key: PLAN_KEY, weight: null, reps: JSON.stringify(plan), cycle }),
+      }).catch(e => console.error(e));
+    }, 600);
+  }, [plan, cycle, ready]);
 
   // Apply theme variables whenever theme changes
   useEffect(() => {
@@ -1248,16 +1339,34 @@ export default function App() {
 
   const toggleTheme = () => setTheme(t => t === "light" ? "dark" : "light");
 
+  // Newest saved plan wins. With none saved, start one that carries on from the
+  // last workout logged in the original weeks.
+  const initPlan = async (loadedLogs) => {
+    const local = loadJSON("pb_plan", null);
+    let remote = null;
+    try {
+      const rows = await sb(`workout_logs?select=reps&log_key=eq.${PLAN_KEY}`, { method: "GET" });
+      if (rows?.[0]?.reps) remote = JSON.parse(rows[0].reps);
+    } catch (e) { console.error(e); }
+    const newest = [remote, local].filter(p => p?.weeks?.length).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (newest) return storePlan(newest);
+    const old = loadJSON("pb_backPlan", null); // first version: stage only
+    const off = old?.stage === "off";
+    const created = createPlan({ ...resumePoint(loadedLogs, PROGRAM.days.map(d => d.id)), stage: getStage(old?.stage)?.id, now: Date.now() });
+    storePlan({ ...created, off, days: Object.fromEntries(Object.entries(old?.days || {}).filter(([, s]) => s !== "off")) });
+  };
+
   const initDB = async () => {
+    let loaded = {};
     try {
       await sb("workout_logs?limit=1", { method: "GET", headers: { Range: "0-0" } });
-      setReady(true);
       const resolvedCycle = await resolveCycle();
-      loadLogs(resolvedCycle);
+      loaded = await loadLogs(resolvedCycle);
     } catch {
       setNotice("Running in offline mode — logs will save once deployed to Vercel.");
-      setReady(true);
     }
+    await initPlan(loaded);
+    setReady(true);
   };
 
   // Current cycle is whichever is higher: what this device remembers, or the
@@ -1282,10 +1391,12 @@ export default function App() {
       const data = await sb(`workout_logs?select=log_key,weight,reps&cycle=eq.${forCycle}`, { method: "GET" });
       if (data) {
         const parsed = {};
-        data.forEach(r => { parsed[r.log_key] = { weight: r.weight, reps: r.reps }; });
+        data.filter(r => r.log_key !== PLAN_KEY).forEach(r => { parsed[r.log_key] = { weight: r.weight, reps: r.reps }; });
         setLogs(parsed);
+        return parsed;
       }
     } catch (e) { console.error(e); }
+    return {};
   };
 
   const onLog = (key, val) => {
@@ -1306,7 +1417,7 @@ export default function App() {
     const newCycle = cycle + 1;
     localStorage.setItem("pb_cycle", newCycle);
     localStorage.setItem("pb_weekIdx", 0);
-    localStorage.setItem("pb_daySlot", 0);
+    onPlan(p => ({ ...createPlan(), off: p.off }));
     setCycle(newCycle);
     setLogs({});
     setView("workout");
@@ -1323,12 +1434,12 @@ export default function App() {
         <>
           {view === "home" && <HomeView onWorkout={() => setView("workout")} onAnalytics={() => setView("analytics")} theme={theme} toggleTheme={toggleTheme} />}
           {view === "workout" && (
-            <WorkoutView key={cycle} backPlan={backPlan} onStageChange={changeStage} onDayStage={setDayStage} onBack={() => setView("home")} onAnalytics={() => setView("analytics")}
+            <WorkoutView key={cycle} plan={plan} onPlan={onPlan} onBack={() => setView("home")} onAnalytics={() => setView("analytics")}
               onSettings={() => setView("settings")} logs={logs} onLog={onLog} theme={theme} toggleTheme={toggleTheme} cycle={cycle} />
           )}
           {view === "analytics" && <AnalyticsView onBack={() => setView("workout")} logs={logs} cycle={cycle} allTime />}
           {view === "settings" && (
-            <SettingsView backPlan={backPlan} onStageChange={changeStage} cycle={cycle} onBack={() => setView("workout")} onStartNewCycle={startNewCycle} onHistory={() => setView("history")} />
+            <SettingsView plan={plan} onPlan={onPlan} cycle={cycle} onBack={() => setView("workout")} onStartNewCycle={startNewCycle} onHistory={() => setView("history")} />
           )}
           {view === "history" && <HistoryView currentCycle={cycle} onBack={() => setView("settings")} />}
         </>

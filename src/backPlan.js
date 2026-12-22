@@ -1,7 +1,7 @@
 // Back strength plan: a set of stages laid over the regular 6-week program.
 // Upper-body work keeps following the normal week; each stage swaps the lower
-// body, hinge, row and core work. You move stages by meeting the criteria, not
-// by calendar week.
+// body, hinge, row and core work. Everything runs on one count of weeks; you
+// move stages at the end of a week, once the criteria are met.
 //
 // Exercise ids here must not end in "_<other exercise id>" (e.g. use "kb_dl",
 // not "kb_deadlift"), because "Prev" weights are matched by key suffix.
@@ -39,7 +39,7 @@ const STEADY_ROW = "chest_row";
 
 export const BACK_STAGES = [
   {
-    id: "settle", name: "Settle", length: "Usually 1–3 weeks", minDays: 0,
+    id: "settle", name: "Settle", minWeeks: 1, planWeeks: 2,
     summary: "No hinging, squatting or leg press yet.",
     offDays: "Every day, rest days included: one round of curl-ups, side planks, bird dogs and bridges, plus two or three 10-minute walks.",
     criteria: ["A slow bodyweight hinge is 2 out of 10 pain or less", "It was no worse the next morning"],
@@ -53,7 +53,7 @@ export const BACK_STAGES = [
     },
   },
   {
-    id: "control", name: "Control", length: "Weeks 1–3", minDays: 21,
+    id: "control", name: "Control", minWeeks: 3, planWeeks: 3,
     summary: "Core work every training day, and practise the hinge with no weight.",
     criteria: ["Everyday bending doesn't hurt", "Bodyweight hinges are pain-free"],
     days: {
@@ -66,7 +66,7 @@ export const BACK_STAGES = [
     },
   },
   {
-    id: "build", name: "Build", length: "Weeks 4–7", minDays: 28,
+    id: "build", name: "Build", minWeeks: 4, planWeeks: 4,
     summary: "Start loading your back: extensions, carries and a light kettlebell deadlift.",
     criteria: ["Kettlebell deadlifts stay at 2 out of 10 pain or less", "No flare in the last 2 weeks", "A physical therapist or doctor has examined my back"],
     days: {
@@ -79,7 +79,7 @@ export const BACK_STAGES = [
     },
   },
   {
-    id: "reload", name: "Reload", length: "Weeks 8–12", minDays: 35,
+    id: "reload", name: "Reload", minWeeks: 5, planWeeks: 5,
     summary: "Heavier back work, with one light pull and one light squat day.",
     criteria: ["Pulls and squats stay at 2 out of 10 pain or less", "No flare in the last 4 weeks", "My back stays flat on side-on video"],
     days: {
@@ -92,7 +92,7 @@ export const BACK_STAGES = [
     },
   },
   {
-    id: "return", name: "Return", length: "8+ weeks", minDays: 56,
+    id: "return", name: "Return", minWeeks: 8, planWeeks: 8,
     summary: "Build deadlift and squat back up slowly. RDLs come back last.",
     criteria: ["Deadlift is at about 255 lbs for 3 sets of 5, with reps in reserve", "Squat is at about 230 lbs for 3 sets of 5, with reps in reserve", "No flare in the last 4 weeks"],
     days: {
@@ -105,7 +105,7 @@ export const BACK_STAGES = [
     },
   },
   {
-    id: "full", name: "Full program", length: "Ongoing", minDays: 0,
+    id: "full", name: "Full program", minWeeks: 0, planWeeks: 6,
     summary: "Regular squat, bench and deadlift waves, with back work kept in twice a week.",
     criteria: [],
     days: {
@@ -138,3 +138,96 @@ export function stageExercises(stage, day, library) {
     return { ...base, ...overrides };
   });
 }
+
+// ---------------------------------------------------------------------------
+// One timeline for both programs.
+//
+// plan = {
+//   weeks:      [{ stage, startedAt, first }]  one entry per week so far; the
+//               last one is the current week. `first` marks the start of a stage.
+//   waveOffset: which of the 6 bench/squat/deadlift waves plan week 1 uses
+//   dayStart:   which of the 6 training days plan week 1 opens with
+//   days:       { [dayId]: stage used when that day was logged }
+//   done:       { [dayId]: true } workouts finished
+//   loggedOn:   { [dayId]: "YYYY-MM-DD" } last date a set was logged
+//   off:        true to use the original 6-week program instead
+//   updatedAt:  newest copy wins when devices disagree
+// }
+// Plan weeks are stored as _w6, _w7, ... so they never collide with sets logged
+// in the original weeks 1-6 (_w0 to _w5) of the same cycle.
+export const PLAN_WEEK_BASE = 6;
+export const PLAN_KEY = "plan_state";
+const DAYS_PER_WEEK = 5;
+const DAY_MS = 86400000;
+
+export function createPlan({ stage = BACK_STAGES[0].id, waveOffset = 0, dayStart = 0, now = Date.now() } = {}) {
+  return { weeks: [{ stage, startedAt: now, first: true }], waveOffset, dayStart, days: {}, done: {}, loggedOn: {}, off: false, updatedAt: 0 };
+}
+
+// Pick up from the last original-program workout logged in this cycle.
+export function resumePoint(logs, dayIds) {
+  let last = null;
+  Object.entries(logs).forEach(([k, v]) => {
+    const m = k.match(/^(?:c\d+_)?([a-z]+\d)_w(\d+)_/);
+    if (!m || !(v?.weight || v?.reps)) return;
+    const w = +m[2], d = dayIds.indexOf(m[1]);
+    if (w >= PLAN_WEEK_BASE || d < 0) return;
+    const slot = (d - (w * DAYS_PER_WEEK) % 6 + 6) % 6;
+    if (!last || w > last.w || (w === last.w && slot > last.slot)) last = { w, d, slot };
+  });
+  return last ? { waveOffset: last.w, dayStart: (last.d + 1) % 6 } : { waveOffset: 0, dayStart: 0 };
+}
+
+// Every week so far, plus the ones still to come if each stage goes to plan.
+export function timeline(plan) {
+  const weeks = plan.weeks.map(w => ({ stage: w.stage }));
+  const cur = currentStage(plan);
+  for (let i = cur.weekInStage; i < cur.stage.planWeeks; i++) weeks.push({ stage: cur.stage.id });
+  BACK_STAGES.slice(BACK_STAGES.indexOf(cur.stage) + 1).forEach(s => {
+    for (let i = 0; i < s.planWeeks; i++) weeks.push({ stage: s.id });
+  });
+  // The regular waves restart from week 1 when the full program begins.
+  let fullFrom = -1;
+  return weeks.map((w, i) => {
+    if (w.stage !== "full") fullFrom = -1;
+    else if (fullFrom < 0) fullFrom = i;
+    return { ...w, wave: fullFrom >= 0 ? (i - fullFrom) % 6 : (plan.waveOffset + i) % 6 };
+  });
+}
+
+export function currentStage(plan) {
+  let start = plan.weeks.length - 1;
+  while (start > 0 && !plan.weeks[start].first) start--;
+  return { stage: getStage(plan.weeks[start].stage), weekInStage: plan.weeks.length - start, startedAt: plan.weeks[start].startedAt };
+}
+
+export const planDayIndexes = (plan, week) =>
+  Array.from({ length: DAYS_PER_WEEK }, (_, i) => (plan.dayStart + week * DAYS_PER_WEEK + i) % 6);
+
+// A stage needs its weeks of training and roughly that much calendar time, so
+// five workouts in five days can't rush it.
+export function daysUntilMove(plan, now = Date.now()) {
+  const { stage, startedAt } = currentStage(plan);
+  return Math.max(0, stage.minWeeks * 7 - 2 - Math.floor((now - startedAt) / DAY_MS));
+}
+
+export function nextWeek(plan, stage, now = Date.now()) {
+  const same = plan.weeks[plan.weeks.length - 1].stage === stage;
+  return { ...plan, weeks: [...plan.weeks, { stage, startedAt: now, ...(same ? {} : { first: true }) }] };
+}
+
+// Changing stage mid-week (a flare-up, or by hand) restarts the count for it.
+export function switchStage(plan, stage, now = Date.now()) {
+  const last = plan.weeks[plan.weeks.length - 1];
+  if (last.stage === stage) return plan;
+  return { ...plan, weeks: [...plan.weeks.slice(0, -1), { stage, startedAt: now, first: true }] };
+}
+
+export const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+// Finished if you tapped Complete, or logged sets on an earlier day.
+export const isDayDone = (plan, dayId) =>
+  !!plan.done[dayId] || (!!plan.loggedOn[dayId] && plan.loggedOn[dayId] < today());
