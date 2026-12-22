@@ -62,6 +62,7 @@ Open http://localhost:5173 in your browser.
 - 6 training days: Legs 1, Push 1, Pull 1, Legs 2, Push 2, Pull 2
 - Heavy top set + 3 back-off working sets for main lifts
 - RPE targets for all accessories
+- Back strength plan: six stages laid over the regular program (see `src/backPlan.js`), with warm-up, criteria for moving on, and progress chart. Change stage in Program settings
 - Add Set button on every exercise
 - Rest timer: 90s or 3 min
 - All sets logged to Supabase (syncs across devices)
